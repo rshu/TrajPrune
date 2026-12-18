@@ -132,10 +132,22 @@ export function normalizePart(id: string, rawInput: unknown): PeekPart {
     return { id, type: normalizedType, filePath, text, raw: rec };
   }
 
+  if (normalizedType === "step-finish" || normalizedType === "step-start") {
+    const reason = typeof rec.reason === "string" ? rec.reason : undefined;
+    const cost = typeof rec.cost === "number" && rec.cost > 0 ? `$${rec.cost.toFixed(4)}` : undefined;
+    const summary = [reason, cost].filter(Boolean).join(" · ");
+    return { id, type: normalizedType, text: summary || undefined, raw: rec };
+  }
+
   return {
     id,
     type: normalizedType,
-    text: typeof rec.text === "string" ? rec.text : undefined,
+    text:
+      typeof rec.text === "string"
+        ? rec.text
+        : typeof rec.outcome === "string"
+        ? `outcome: ${rec.outcome}`
+        : undefined,
     raw: rec,
   };
 }

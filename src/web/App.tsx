@@ -1,15 +1,28 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
   FolderOpen,
+  Layers,
   Loader2,
+  Moon,
   RefreshCw,
   ShieldCheck,
-  Sparkles,
+  Sun,
   X,
 } from "lucide-react";
 import { filterSessions } from "../shared/filter.js";
+import {
+  clearSelectionState,
+  createSelectionState,
+  invertSelectionKeys,
+  moveSelectionCursor,
+  pruneSelectionState,
+  selectAllKeys,
+  selectRangeTo,
+  toggleSingleSelection,
+  type SelectionState,
+} from "../shared/selection.js";
 import type {
   FilterParams,
   MaintenanceAction,
@@ -23,6 +36,7 @@ import {
   fetchRunningProcesses,
   fetchScan,
   fetchSessionDetail,
+  postDeleteBackups,
   postDeleteSessions,
   postMaintenance,
 } from "./api.js";
@@ -58,7 +72,21 @@ interface Notice {
   detail?: string;
 }
 
+type Theme = "dark" | "light";
+
+function getInitialTheme(): Theme {
+  if (typeof window === "undefined") return "dark";
+  try {
+    const saved = window.localStorage.getItem("occ-theme");
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return document.documentElement.classList.contains("dark") ? "dark" : "light";
+}
+
 export function App() {
+  const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const [dataDir, setDataDir] = useState("");
   const [dirInput, setDirInput] = useState("");
   const [demoMode, setDemoMode] = useState(false);
@@ -68,8 +96,12 @@ export function App() {
   const [scanError, setScanError] = useState<string | null>(null);
 
   const [filter, setFilter] = useState<FilterParams>(INITIAL_FILTER);
-  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
-  const lastClickedKeyRef = useRef<string | null>(null);
+  const [selection, setSelection] = useState<SelectionState>(() =>
+    createSelectionState()
+  );
+  const [shiftHeld, setShiftHeld] = useState(false);
+
+  const selectedKeys = selection.selected;
 
   const [peekKey, setPeekKey] = useState<string | null>(null);
   const [peekDetail, setPeekDetail] = useState<SessionDetail | null>(null);
@@ -81,7 +113,21 @@ export function App() {
   const [maintenanceOpen, setMaintenanceOpen] = useState(false);
   const [maintenanceBusy, setMaintenanceBusy] =
     useState<MaintenanceAction | null>(null);
+  const [backupsBusy, setBackupsBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    try {
+      window.localStorage.setItem("occ-theme", theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
+
+  const toggleTheme = () => {
+    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
+  };
 
   const loadDirectory = useCallback(async (targetDir?: string) => {
     setLoading(true);
@@ -93,13 +139,7 @@ export function App() {
       setDirInput(result.overview.dataDir);
       // Prune selections that no longer exist
       const validKeys = new Set(result.sessions.map((s) => s.key));
-      setSelectedKeys((prev) => {
-        const next = new Set<string>();
-        for (const k of prev) {
-          if (validKeys.has(k)) next.add(k);
-        }
-        return next;
-      });
+      setSelection((prev) => pruneSelectionState(prev, validKeys));
       setPeekKey((prev) => (prev && validKeys.has(prev) ? prev : null));
     } catch (err) {
       setScanError(err instanceof Error ? err.message : String(err));
@@ -155,63 +195,142 @@ export function App() {
     return filterSessions(scan.sessions, filter);
   }, [scan, filter]);
 
-  // Keyboard navigation when peek drawer is open (Esc / ArrowUp / ArrowDown)
+  const orderedFilteredKeys = useMemo(
+    () => filteredSessions.map((s) => s.key),
+    [filteredSessions]
+  );
+
+  // Track Shift key state for live range-selection preview and text-select prevention
   useEffect(() => {
-    if (!peekKey) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Shift") setShiftHeld(true);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === "Shift") setShiftHeld(false);
+    };
+    const onBlur = () => setShiftHeld(false);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, []);
+
+  // Keyboard navigation & Shift-range selection across the session table
+  useEffect(() => {
+    if (deleteOpen || maintenanceOpen) return;
+
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (
+      const isEditable =
         target &&
         (target.tagName === "INPUT" ||
           target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT")
-      ) {
-        return;
-      }
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if (isEditable) return;
+
+      const isInteractiveControl =
+        target && (target.tagName === "BUTTON" || target.tagName === "A");
+
       if (e.key === "Escape") {
-        setPeekKey(null);
+        if (peekKey) {
+          setPeekKey(null);
+        } else if (selection.selected.size > 0) {
+          setSelection((prev) => clearSelectionState(prev));
+        }
         return;
       }
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        const idx = filteredSessions.findIndex((s) => s.key === peekKey);
-        if (idx === -1) return;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
+        if (orderedFilteredKeys.length === 0) return;
         e.preventDefault();
-        const nextIdx =
-          e.key === "ArrowDown"
-            ? Math.min(filteredSessions.length - 1, idx + 1)
-            : Math.max(0, idx - 1);
-        setPeekKey(filteredSessions[nextIdx].key);
+        setSelection((prev) => selectAllKeys(prev, orderedFilteredKeys));
+        return;
+      }
+
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        if (orderedFilteredKeys.length === 0) return;
+        e.preventDefault();
+        const dir = e.key === "ArrowDown" ? "down" : "up";
+        const nextSel = moveSelectionCursor(
+          selection,
+          dir,
+          e.shiftKey,
+          orderedFilteredKeys,
+          peekKey
+        );
+        setSelection(nextSel);
+        if (!e.shiftKey && peekKey && nextSel.focusKey) {
+          setPeekKey(nextSel.focusKey);
+        }
+        return;
+      }
+
+      if (
+        (e.key === " " && !isInteractiveControl) ||
+        (e.key.toLowerCase() === "x" && !e.metaKey && !e.ctrlKey && !e.altKey)
+      ) {
+        const activeKey =
+          selection.focusKey ?? peekKey ?? orderedFilteredKeys[0] ?? null;
+        if (!activeKey) return;
+        e.preventDefault();
+        setSelection((prev) =>
+          e.shiftKey
+            ? selectRangeTo(prev, activeKey, orderedFilteredKeys, peekKey)
+            : toggleSingleSelection(prev, activeKey)
+        );
+        return;
+      }
+
+      if (e.key === "Enter" && !isInteractiveControl && selection.focusKey) {
+        e.preventDefault();
+        setPeekKey(selection.focusKey);
       }
     };
+
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [peekKey, filteredSessions]);
+  }, [
+    deleteOpen,
+    maintenanceOpen,
+    peekKey,
+    selection,
+    orderedFilteredKeys,
+  ]);
 
   const handleToggleSelect = (
     key: string,
     shiftKey: boolean,
     orderedKeys: string[]
   ) => {
-    setSelectedKeys((prev) => {
-      const next = new Set(prev);
-      if (shiftKey && lastClickedKeyRef.current) {
-        const start = orderedKeys.indexOf(lastClickedKeyRef.current);
-        const end = orderedKeys.indexOf(key);
-        if (start !== -1 && end !== -1) {
-          const [lo, hi] = start < end ? [start, end] : [end, start];
-          const shouldSelect = !prev.has(key);
-          for (let i = lo; i <= hi; i++) {
-            if (shouldSelect) next.add(orderedKeys[i]);
-            else next.delete(orderedKeys[i]);
-          }
-          return next;
-        }
-      }
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-    lastClickedKeyRef.current = key;
+    setSelection((prev) =>
+      shiftKey
+        ? selectRangeTo(prev, key, orderedKeys, prev.focusKey ?? peekKey)
+        : toggleSingleSelection(prev, key)
+    );
+  };
+
+  const handleRowClick = (
+    key: string,
+    modifiers: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean },
+    orderedKeys: string[]
+  ) => {
+    if (modifiers.shiftKey) {
+      setSelection((prev) =>
+        selectRangeTo(prev, key, orderedKeys, prev.focusKey ?? peekKey)
+      );
+      return;
+    }
+    if (modifiers.metaKey || modifiers.ctrlKey) {
+      setSelection((prev) => toggleSingleSelection(prev, key));
+      return;
+    }
+    setSelection((prev) => ({ ...prev, focusKey: key }));
+    setPeekKey(key);
   };
 
   const handleSort = (field: SortField) => {
@@ -297,7 +416,7 @@ export function App() {
           : undefined,
       });
       setDeleteOpen(false);
-      setSelectedKeys(new Set());
+      setSelection((prev) => clearSelectionState(prev));
       await loadDirectory(dataDir);
     } catch (err) {
       setNotice({
@@ -312,11 +431,15 @@ export function App() {
 
   const handleRunMaintenance = async (
     action: MaintenanceAction,
-    createBackup: boolean
+    createBackup: boolean,
+    forceWhileRunning = false
   ) => {
     setMaintenanceBusy(action);
     try {
-      const res = await postMaintenance({ action, createBackup }, dataDir);
+      const res = await postMaintenance(
+        { action, createBackup, forceWhileRunning },
+        dataDir
+      );
       setNotice({
         kind: "success",
         title: `${res.message}${
@@ -338,39 +461,73 @@ export function App() {
     }
   };
 
+  const handleDeleteBackups = async (names: string[]) => {
+    setBackupsBusy(true);
+    try {
+      const res = await postDeleteBackups({ names }, dataDir);
+      const count = res.deletedNames.length;
+      setNotice({
+        kind: "success",
+        title: `Removed ${count} backup${count === 1 ? "" : "s"}${
+          res.bytesFreed > 0 ? ` (${formatBytes(res.bytesFreed)} freed)` : ""
+        }`,
+        detail:
+          res.warnings.length > 0 ? res.warnings.join(" · ") : undefined,
+      });
+      await loadDirectory(dataDir);
+    } catch (err) {
+      setNotice({
+        kind: "error",
+        title: "Failed to remove backups",
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBackupsBusy(false);
+    }
+  };
+
+  const selectedBytes = useMemo(() => {
+    if (!scan || selectedKeys.size === 0) return 0;
+    let sum = 0;
+    for (const s of scan.sessions) {
+      if (selectedKeys.has(s.key)) sum += s.bytes.total;
+    }
+    return sum;
+  }, [scan, selectedKeys]);
+
   const runningCount = scan?.overview.runningProcesses.length ?? 0;
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100">
+    <div className="min-h-screen bg-zinc-50 text-zinc-900 transition-colors duration-200 dark:bg-zinc-950 dark:text-zinc-100">
       {/* Top Header */}
-      <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-500/15 text-amber-400 ring-1 ring-amber-500/30">
-              <Sparkles className="h-4 w-4" />
+      <header className="sticky top-0 z-30 border-b border-zinc-200/90 bg-white/85 backdrop-blur-md dark:border-zinc-800/80 dark:bg-zinc-950/85">
+        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500/20 to-orange-500/10 text-amber-600 ring-1 ring-amber-500/30 dark:from-amber-500/20 dark:to-amber-600/5 dark:text-amber-400 dark:ring-amber-400/25">
+              <Layers className="h-[18px] w-[18px]" strokeWidth={2} />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h1 className="text-sm font-semibold tracking-tight text-zinc-100">
+                <h1 className="text-[15px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
                   OpenCode Cleaner
                 </h1>
-                <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+                <span className="rounded-md border border-zinc-200 bg-zinc-100/90 px-1.5 py-0.5 font-mono text-[11px] font-medium text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400">
                   1.x &amp; 2.x
                 </span>
                 {demoMode && (
-                  <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
-                    DEMO DATASET
+                  <span className="rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300">
+                    DEMO
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-zinc-500">
-                Inspect, filter by date range, and safely prune Early 1.x JSON,
-                SQLite v1, and SQLite v2 sessions
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Inspect, filter, and safely prune Early 1.x JSON, SQLite v1, and
+                SQLite v2 sessions
               </p>
             </div>
           </div>
 
-          {/* Directory Switcher + Status */}
+          {/* Directory Switcher + Utilities + Status */}
           <div className="flex flex-wrap items-center gap-2">
             <form
               onSubmit={(e) => {
@@ -380,20 +537,20 @@ export function App() {
               className="flex items-center gap-1.5"
             >
               <div className="relative flex items-center">
-                <FolderOpen className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-zinc-500" />
+                <FolderOpen className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
                 <input
                   type="text"
                   aria-label="OpenCode data directory"
                   value={dirInput}
                   onChange={(e) => setDirInput(e.target.value)}
                   placeholder="~/.local/share/opencode"
-                  className="w-64 rounded-lg border border-zinc-800 bg-zinc-900 py-1.5 pl-8 pr-2.5 font-mono text-xs text-zinc-200 focus:border-zinc-600 focus:outline-none sm:w-80"
+                  className="h-8.5 w-60 rounded-lg border border-zinc-300 bg-white pl-8 pr-2.5 font-mono text-xs text-zinc-900 shadow-2xs transition focus:border-amber-500/70 focus:ring-2 focus:ring-amber-500/15 focus:outline-none dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:shadow-none dark:focus:border-amber-400/60 sm:w-72"
                 />
               </div>
               <button
                 type="submit"
                 disabled={loading}
-                className="rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-700"
+                className="h-8.5 rounded-lg border border-zinc-300 bg-white px-3 text-[13px] font-medium text-zinc-700 shadow-2xs transition hover:bg-zinc-100 active:scale-[0.98] disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:shadow-none dark:hover:bg-zinc-700"
               >
                 Load
               </button>
@@ -404,56 +561,100 @@ export function App() {
               onClick={() => loadDirectory(dataDir)}
               disabled={loading}
               title="Rescan OpenCode storage"
-              className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-300 transition hover:bg-zinc-800"
+              aria-label="Rescan OpenCode storage"
+              className="inline-flex h-8.5 w-8.5 items-center justify-center rounded-lg border border-zinc-300 bg-white text-zinc-600 shadow-2xs transition hover:bg-zinc-100 hover:text-zinc-900 active:scale-[0.97] disabled:opacity-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:shadow-none dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
               />
             </button>
 
+            <div className="hidden h-5 w-px bg-zinc-200 dark:bg-zinc-800 sm:block" />
+
+            {/* Segmented Light / Dark Switcher */}
             <div
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium ${
+              role="group"
+              aria-label="Color theme"
+              className="inline-flex h-8.5 items-center rounded-lg border border-zinc-200 bg-zinc-100/90 p-0.5 dark:border-zinc-800 dark:bg-zinc-900"
+            >
+              <button
+                type="button"
+                onClick={() => setTheme("light")}
+                aria-pressed={theme === "light"}
+                title="Light theme"
+                aria-label="Light theme"
+                className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
+                  theme === "light"
+                    ? "bg-white text-amber-600 shadow-xs"
+                    : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                }`}
+              >
+                <Sun className="h-3.5 w-3.5" strokeWidth={2} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setTheme("dark")}
+                aria-pressed={theme === "dark"}
+                title="Dark theme"
+                aria-label="Dark theme"
+                className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
+                  theme === "dark"
+                    ? "bg-zinc-800 text-amber-400 shadow-xs"
+                    : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                }`}
+              >
+                <Moon className="h-3.5 w-3.5" strokeWidth={2} />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleRecheckProcesses}
+              title="Click to re-check running OpenCode processes"
+              className={`inline-flex h-8.5 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition active:scale-[0.98] ${
                 runningCount > 0
-                  ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
-                  : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                  ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100/80 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/15"
+                  : "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100/80 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/15"
               }`}
             >
               {runningCount > 0 ? (
                 <>
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500 dark:bg-amber-400" />
                   <AlertTriangle className="h-3.5 w-3.5" />
-                  OpenCode running ({runningCount})
+                  <span>OpenCode running ({runningCount})</span>
                 </>
               ) : (
                 <>
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  Safe to edit
+                  <span>Safe to edit</span>
                 </>
               )}
-            </div>
+            </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1600px] space-y-4 px-4 py-4">
+      <main className="mx-auto max-w-[1600px] space-y-4 px-4 py-5 sm:px-5">
         {/* Toast Notice */}
         {notice && (
           <div
-            className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+            role="status"
+            className={`animate-occ-slide-down flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-[13px] shadow-xs ${
               notice.kind === "success"
-                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
-                : "border-rose-500/40 bg-rose-500/10 text-rose-200"
+                ? "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-200"
+                : "border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-200"
             }`}
           >
-            <div className="flex items-start gap-2">
+            <div className="flex items-start gap-2.5">
               {notice.kind === "success" ? (
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
               ) : (
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
               )}
               <div>
                 <div className="font-semibold">{notice.title}</div>
                 {notice.detail && (
-                  <div className="mt-0.5 font-mono text-[11px] opacity-85">
+                  <div className="mt-0.5 font-mono text-xs opacity-85">
                     {notice.detail}
                   </div>
                 )}
@@ -462,7 +663,8 @@ export function App() {
             <button
               type="button"
               onClick={() => setNotice(null)}
-              className="rounded p-0.5 opacity-70 hover:opacity-100"
+              aria-label="Dismiss notification"
+              className="rounded-md p-1 opacity-70 transition hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -470,16 +672,53 @@ export function App() {
         )}
 
         {scanError && (
-          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-rose-200">
+          <div className="animate-occ-slide-down rounded-xl border border-rose-300 bg-rose-50 p-4 text-[13px] text-rose-900 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-200">
             <div className="font-semibold">Unable to scan directory</div>
-            <div className="mt-1 font-mono">{scanError}</div>
+            <div className="mt-1 font-mono text-xs">{scanError}</div>
           </div>
         )}
 
         {loading && !scan && (
-          <div className="flex items-center justify-center gap-2 py-24 text-sm text-zinc-400">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            Scanning OpenCode 1.x &amp; 2.x storage…
+          <div className="animate-occ-fade space-y-4">
+            <div className="flex items-center gap-2 text-[13px] font-medium text-zinc-500 dark:text-zinc-400">
+              <Loader2 className="h-4 w-4 animate-spin text-amber-500" />
+              <span>Scanning OpenCode 1.x &amp; 2.x storage…</span>
+            </div>
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+              {[0, 1, 2, 3].map((i) => (
+                <div
+                  key={i}
+                  className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900/70"
+                >
+                  <div className="occ-skeleton h-4 w-28 rounded" />
+                  <div className="occ-skeleton mt-3 h-7 w-24 rounded" />
+                  <div className="occ-skeleton mt-2.5 h-3 w-40 rounded" />
+                </div>
+              ))}
+            </div>
+            <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900/60">
+              <div className="occ-skeleton h-8 w-full max-w-2xl rounded-lg" />
+              <div className="occ-skeleton mt-3 h-8 w-full rounded-lg" />
+            </div>
+            <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900/50">
+              <div className="border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
+                <div className="occ-skeleton h-5 w-64 rounded" />
+              </div>
+              <div className="divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
+                {[0, 1, 2, 3, 4, 5].map((r) => (
+                  <div key={r} className="flex items-center gap-4 px-4 py-3.5">
+                    <div className="occ-skeleton h-4 w-4 rounded" />
+                    <div className="flex-1 space-y-2">
+                      <div className="occ-skeleton h-4 w-2/5 rounded" />
+                      <div className="occ-skeleton h-3 w-1/4 rounded" />
+                    </div>
+                    <div className="occ-skeleton h-5 w-20 rounded-md" />
+                    <div className="occ-skeleton h-4 w-16 rounded" />
+                    <div className="occ-skeleton h-4 w-24 rounded" />
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         )}
 
@@ -517,32 +756,41 @@ export function App() {
                   sessions={filteredSessions}
                   totalCount={scan.sessions.length}
                   selectedKeys={selectedKeys}
+                  selectedBytes={selectedBytes}
+                  anchorKey={selection.anchorKey}
+                  focusKey={selection.focusKey}
+                  anchorMode={selection.anchorMode}
+                  shiftHeld={shiftHeld}
                   activePeekKey={peekKey}
+                  compact={Boolean(peekKey)}
                   sortBy={filter.sortBy ?? "timeUpdated"}
                   sortDir={filter.sortDir ?? "desc"}
                   onSort={handleSort}
                   onToggleSelect={handleToggleSelect}
+                  onRowClick={handleRowClick}
                   onSelectAllFiltered={() =>
-                    setSelectedKeys(new Set(filteredSessions.map((s) => s.key)))
+                    setSelection((prev) =>
+                      selectAllKeys(prev, orderedFilteredKeys)
+                    )
                   }
-                  onClearSelection={() => setSelectedKeys(new Set())}
+                  onClearSelection={() =>
+                    setSelection((prev) => clearSelectionState(prev))
+                  }
                   onInvertSelection={() =>
-                    setSelectedKeys((prev) => {
-                      const next = new Set(prev);
-                      for (const s of filteredSessions) {
-                        if (next.has(s.key)) next.delete(s.key);
-                        else next.add(s.key);
-                      }
-                      return next;
-                    })
+                    setSelection((prev) =>
+                      invertSelectionKeys(prev, orderedFilteredKeys)
+                    )
                   }
-                  onPeek={(k) => setPeekKey(k)}
+                  onPeek={(k) => {
+                    setSelection((prev) => ({ ...prev, focusKey: k }));
+                    setPeekKey(k);
+                  }}
                   onRequestDelete={() => setDeleteOpen(true)}
                 />
               </div>
 
               {peekKey && (
-                <div className="h-[calc(100vh-14rem)] lg:sticky lg:top-20 lg:col-span-5">
+                <div className="animate-occ-drawer h-[calc(100vh-5.75rem)] lg:sticky lg:top-[4.75rem] lg:col-span-5">
                   <SessionPeekDrawer
                     detail={peekDetail}
                     loading={peekLoading}
@@ -582,7 +830,10 @@ export function App() {
             open={maintenanceOpen}
             overview={scan.overview}
             busyAction={maintenanceBusy}
+            backupsBusy={backupsBusy}
+            onRecheckProcesses={handleRecheckProcesses}
             onRunAction={handleRunMaintenance}
+            onDeleteBackups={handleDeleteBackups}
             onClose={() => setMaintenanceOpen(false)}
           />
         </>

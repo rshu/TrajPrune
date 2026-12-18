@@ -1,5 +1,12 @@
 # opencode-cleaner
 
+[![CI](https://github.com/rshu/opencode-cleaner/actions/workflows/ci.yml/badge.svg)](https://github.com/rshu/opencode-cleaner/actions/workflows/ci.yml)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D22.5-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Bun](https://img.shields.io/badge/bun-compatible-fbf0df?logo=bun&logoColor=14151a)](https://bun.sh/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![SQLite](https://img.shields.io/badge/SQLite-zero--native--deps-003B57?logo=sqlite&logoColor=white)](#supported-opencode-storage-formats)
+[![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b.svg)](LICENSE)
+
 A local Web UI and CLI to **inspect, filter by flexible date ranges, and safely clean up OpenCode 1.x & 2.x sessions**.
 
 Supports all three OpenCode storage generations side by side—including mixed/upgraded installations—with **zero native SQLite compilation dependencies** (uses built-in `bun:sqlite` on Bun or `node:sqlite` on Node.js 22.5+).
@@ -10,28 +17,29 @@ Supports all three OpenCode storage generations side by side—including mixed/u
 | :--- | :--- | :--- |
 | **Early 1.x (JSON)** | `~/.local/share/opencode/storage/` (`session/`, `message/`, `part/`, `session_diff/`) | Session JSON, message folder, per-message `part/` folders, `session_diff/<id>.json`, empty parent dirs |
 | **Later 1.x (SQLite v1)** | `opencode.db` (`session`, `message`, `part`, plus `todo`/`session_share` if present) | Cascading transactional deletes across v1 tables via runtime schema introspection |
-| **2.x (SQLite v2)** | `opencode.db` (`session_v2`, `session_message`, `session_part`, append-only `event` log) | Cascading deletes across v2 tables **plus** matching `event` rows (`aggregate_id`) and orphaned event cleanup |
+| **2.x (SQLite v2)** | `opencode.db` (`session_v2`, `session_message`, `session_part`, `event` + `event_sequence`) | Cascading deletes across v2 tables **plus** matching `event` / `event_sequence` rows (`aggregate_id`) and orphaned session event cleanup |
 
 ## Key Features
 
 - **Flexible Date & Range Filtering**
-  - **Less than N days** (`< 1d`, `< 7d`, `< 14d`, `< 30d`, or custom N days)
-  - **Older than N days** (`> 7d`, `> 30d`, `> 90d`, or custom N days)
-  - **Custom Date Ranges** (e.g., `Dec 1 – Dec 15`, inclusive to end-of-day)
+  - **Last N days** (`< 1d`, `< 3d`, `< 7d`, `< 14d`, `< 30d`, `< 90d`, or custom N days)
+  - **Older than N days** (`> 7d`, `> 14d`, `> 30d`, `> 60d`, `> 90d`, `> 180d`, or custom N days)
+  - **Custom Date Ranges** (inclusive to end-of-day, with quick presets for This month, Last month, Last 90d, and This year)
   - **Inside / Outside Range toggle** (delete a range, or keep a range and select everything outside it)
   - Filter by **Last Updated** or **Created** timestamp
-- **Multi-Facet Filtering & Cross-Generation Awareness**
-  - Filter by storage backend (`1.x JSON`, `1.x SQLite`, `2.x SQLite`), project directory, parent/subagent role, minimum size, or free-text search
+- **Multi-Facet Filtering, Pagination & Fast Range Selection**
+  - Filter by storage backend (`1.x JSON`, `1.x SQLite`, `2.x SQLite`), project directory, parent/subagent role, active/archived status, minimum size, or free-text search
   - Automatically detects **migrated 1.x duplicates** whose session ID already exists in `session_v2`, letting you delete legacy leftovers without touching your 2.x history
   - Composite keys (`<source>:<session_id>`) allow independent selection across generations
-- **Split-Pane Session Peek Drawer**
-  - Inspect full conversation transcripts (User / Assistant turns, collapsible Reasoning blocks, collapsible Tool call inputs/outputs), file diffs, 2.x event-log breakdown by event type, and raw JSON before deleting
-  - Navigate rows quickly with `↑` / `↓` and `Esc`, or export any session to JSON
-- **Safety Guardrails & Space Reclamation**
+  - Desktop-grade **Shift + Click** and **Shift + ↑/↓** range selection with live hover preview, `⌘/Ctrl + Click` multi-select, `Space` toggle, `⌘/Ctrl + A` select all, and smooth pagination for 10,000+ session databases
+- **Split-Pane Session Peek Drawer & Light/Dark Theme**
+  - Instant indexed peeks (single-session queries—even on multi-GB `opencode.db` files) with full transcripts, collapsible Reasoning & Tool blocks, file diffs, 2.x event-log breakdown, raw JSON, one-click Session ID copy, and JSON export
+  - Navigate rows quickly with `↑` / `↓`, `Enter`, and `Esc`, and toggle seamlessly between **Dark** and **Light** themes
+- **Safety Guardrails, Backup Management & Space Reclamation**
   - Binds strictly to `127.0.0.1` with per-session CSRF token protection
   - Detects running `opencode` processes before mutating `opencode.db`
-  - Automatic backups into `.opencode-cleaner-backups/` before deletion (using SQLite `VACUUM INTO` so WAL contents are preserved)
-  - Optional child subagent inclusion, one-click **WAL checkpoint + `VACUUM`**, orphaned 2.x `event` purging, legacy `storage/` removal, and `log/` cleanup
+  - Automatic backups into `.opencode-cleaner-backups/` before deletion (using SQLite `VACUUM INTO` so WAL contents are preserved), plus **in-app multi-select backup cleanup** (Select all / Select older / Shift+Click range)
+  - Optional child subagent inclusion, one-click **WAL checkpoint + `VACUUM`**, orphaned 2.x `event` purging (preserving `global` & project aggregates), legacy `storage/` removal, and `log/` cleanup
 
 ## Quick Start
 

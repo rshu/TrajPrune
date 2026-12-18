@@ -9,6 +9,7 @@ import {
   runMaintenance,
   scanWorkspace,
 } from "../src/server/scanner.js";
+import { BACKUPS_DIR_NAME, deleteBackups } from "../src/server/safety.js";
 import { openSqlite } from "../src/server/sqlite-driver.js";
 
 const tempDirs: string[] = [];
@@ -219,5 +220,211 @@ describe("Multi-generation OpenCode storage adapters", () => {
     expect(after.overview.jsonStorageExists).toBe(false);
     // Active 2.x events remain intact!
     expect(after.overview.sources["sqlite-v2"].sessionCount).toBe(5);
+  });
+
+  it("handles real OpenCode 2.x schema (session_part without id, event.created, event_sequence, global/project aggregates)", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "occ-real2x-"));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, "opencode.db");
+    const db = await openSqlite(dbPath, { readonly: false, create: true });
+
+    try {
+      db.exec(`
+        PRAGMA foreign_keys = ON;
+        CREATE TABLE project (id TEXT PRIMARY KEY, worktree TEXT NOT NULL);
+        CREATE TABLE session_v2 (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          slug TEXT NOT NULL,
+          directory TEXT NOT NULL,
+          title TEXT,
+          version TEXT NOT NULL,
+          time_created INTEGER NOT NULL,
+          time_updated INTEGER NOT NULL
+        );
+        CREATE TABLE session_message (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          type TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          time_created INTEGER NOT NULL,
+          time_updated INTEGER NOT NULL,
+          data TEXT NOT NULL,
+          FOREIGN KEY (session_id) REFERENCES session_v2(id) ON DELETE CASCADE
+        );
+        CREATE TABLE session_part (
+          message_id TEXT NOT NULL,
+          session_id TEXT NOT NULL,
+          ordinal INTEGER NOT NULL,
+          type TEXT NOT NULL,
+          call_id TEXT,
+          time_created INTEGER NOT NULL,
+          time_updated INTEGER NOT NULL,
+          data TEXT NOT NULL,
+          PRIMARY KEY (message_id, ordinal),
+          FOREIGN KEY (message_id) REFERENCES session_message(id) ON DELETE CASCADE,
+          FOREIGN KEY (session_id) REFERENCES session_v2(id) ON DELETE CASCADE
+        );
+        CREATE TABLE event_sequence (
+          aggregate_id TEXT PRIMARY KEY,
+          seq INTEGER NOT NULL,
+          owner_id TEXT
+        );
+        CREATE TABLE event (
+          id TEXT PRIMARY KEY,
+          aggregate_id TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          type TEXT NOT NULL,
+          data TEXT NOT NULL,
+          created INTEGER DEFAULT 0 NOT NULL,
+          FOREIGN KEY (aggregate_id) REFERENCES event_sequence(aggregate_id) ON DELETE CASCADE
+        );
+      `);
+
+      const now = Date.now();
+      db.run(`INSERT INTO project VALUES ('proj_hash_1', '/tmp/proj')`);
+      db.run(
+        `INSERT INTO session_v2 VALUES ('ses_real_1', 'proj_hash_1', 'slug-1', '/tmp/proj', 'Real 2.x Session', '2.2.5', ?, ?)`,
+        now - 1000,
+        now
+      );
+      db.run(
+        `INSERT INTO session_message VALUES ('msg_1', 'ses_real_1', 'assistant', 1, ?, ?, ?)`,
+        now - 500,
+        now - 500,
+        JSON.stringify({ model: { id: "demo-model", providerID: "demo" } })
+      );
+      db.run(
+        `INSERT INTO session_part VALUES ('msg_1', 'ses_real_1', 0, 'text', NULL, ?, ?, ?)`,
+        now - 400,
+        now - 400,
+        JSON.stringify({ type: "text", text: "Ordinal zero part" })
+      );
+      db.run(
+        `INSERT INTO session_part VALUES ('msg_1', 'ses_real_1', 1, 'text', NULL, ?, ?, ?)`,
+        now - 300,
+        now - 300,
+        JSON.stringify({ type: "text", text: "Ordinal one part" })
+      );
+
+      // Session event + global event + project event + orphaned session event
+      db.run(`INSERT INTO event_sequence VALUES ('ses_real_1', 1, NULL)`);
+      db.run(`INSERT INTO event_sequence VALUES ('global', 4, NULL)`);
+      db.run(`INSERT INTO event_sequence VALUES ('proj_hash_1', 2, NULL)`);
+      db.run(`INSERT INTO event_sequence VALUES ('ses_deleted_orphan', 5, NULL)`);
+
+      db.run(
+        `INSERT INTO event VALUES ('ev_1', 'ses_real_1', 1, 'session.updated', '{"ok":true}', ?)`,
+        now
+      );
+      db.run(
+        `INSERT INTO event VALUES ('ev_g', 'global', 1, 'global.boot', '{"ok":true}', ?)`,
+        now
+      );
+      db.run(
+        `INSERT INTO event VALUES ('ev_p', 'proj_hash_1', 1, 'project.init', '{"ok":true}', ?)`,
+        now
+      );
+      db.run(
+        `INSERT INTO event VALUES ('ev_o', 'ses_deleted_orphan', 1, 'message.part.updated', '{"big":"payload"}', ?)`,
+        now
+      );
+    } finally {
+      db.close();
+    }
+
+    const scan = await scanWorkspace(dir);
+    expect(scan.sessions.length).toBe(1);
+    // Only ses_deleted_orphan should be flagged as orphaned (NOT global or proj_hash_1)
+    expect(scan.overview.orphanedEvents.count).toBe(1);
+    expect(scan.overview.orphanedEvents.aggregateCount).toBe(1);
+
+    // Peek should succeed without "no such column: id" and preserve ordinal order
+    const detail = await peekSession(dir, "sqlite-v2:ses_real_1");
+    expect(detail).not.toBeNull();
+    expect(detail!.messages[0].parts.map((p) => p.text)).toEqual([
+      "Ordinal zero part",
+      "Ordinal one part",
+    ]);
+    expect(detail!.sampleEvents[0].timeCreated).not.toBeNull();
+
+    // Purge orphans should leave global & project events untouched
+    const purgeRes = await runMaintenance(dir, {
+      action: "purge_orphaned_events",
+      createBackup: false,
+      forceWhileRunning: true,
+    });
+    expect(purgeRes.itemsRemoved).toBe(1);
+
+    // Delete session should remove both event and event_sequence for ses_real_1
+    const delRes = await deleteSessions(dir, {
+      keys: ["sqlite-v2:ses_real_1"],
+      createBackup: false,
+      vacuumAfter: false,
+      forceWhileRunning: true,
+    });
+    expect(delRes.deletedBySource["sqlite-v2"]).toBe(1);
+    expect(delRes.eventsRemoved).toBe(1);
+
+    const checkDb = await openSqlite(dbPath, { readonly: true });
+    try {
+      const remainingAggs = checkDb
+        .all<{ aggregate_id: string }>(
+          `SELECT aggregate_id FROM event_sequence ORDER BY aggregate_id`
+        )
+        .map((r) => r.aggregate_id);
+      expect(remainingAggs).toEqual(["global", "proj_hash_1"]);
+      const remainingEvs = checkDb
+        .all<{ id: string }>(`SELECT id FROM event ORDER BY id`)
+        .map((r) => r.id);
+      expect(remainingEvs).toEqual(["ev_g", "ev_p"]);
+    } finally {
+      checkDb.close();
+    }
+  });
+
+  it("selectively cleans backups and blocks path traversal attempts", async () => {
+    const dir = await makeTempFixture();
+
+    // Create two backups via session deletion + maintenance
+    const del1 = await deleteSessions(dir, {
+      keys: ["json-v1:ses_1x_json_logs_003"],
+      createBackup: true,
+      vacuumAfter: false,
+      forceWhileRunning: true,
+    });
+    const maint1 = await runMaintenance(dir, {
+      action: "purge_orphaned_events",
+      createBackup: true,
+      forceWhileRunning: true,
+    });
+
+    expect(del1.backupPath).not.toBeNull();
+    expect(maint1.backupPath).not.toBeNull();
+
+    const scanBefore = await scanWorkspace(dir);
+    expect(scanBefore.overview.backups.length).toBe(2);
+    const [firstBackup, secondBackup] = scanBefore.overview.backups;
+
+    // Delete only the second backup + attempt unsafe path traversal names
+    const cleanRes = deleteBackups(dir, [
+      secondBackup.name,
+      "../opencode.db",
+      "nested/path",
+      "..",
+    ]);
+    expect(cleanRes.deletedNames).toEqual([secondBackup.name]);
+    expect(cleanRes.bytesFreed).toBeGreaterThan(0);
+    expect(cleanRes.warnings.length).toBe(3);
+
+    // opencode.db and firstBackup are completely intact
+    expect(fs.existsSync(path.join(dir, "opencode.db"))).toBe(true);
+    expect(fs.existsSync(firstBackup.path)).toBe(true);
+    expect(fs.existsSync(secondBackup.path)).toBe(false);
+
+    // Delete the remaining backup -> backups root folder is removed cleanly
+    const cleanRes2 = deleteBackups(dir, [firstBackup.name]);
+    expect(cleanRes2.deletedNames).toEqual([firstBackup.name]);
+    expect(fs.existsSync(path.join(dir, BACKUPS_DIR_NAME))).toBe(false);
   });
 });

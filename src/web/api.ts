@@ -1,4 +1,6 @@
 import type {
+  DeleteBackupsRequest,
+  DeleteBackupsResult,
   DeleteRequest,
   DeleteResult,
   MaintenanceRequest,
@@ -112,4 +114,20 @@ export async function postMaintenance(
     body: JSON.stringify({ ...req, dir }),
   });
   return handleJson<MaintenanceResult>(res);
+}
+
+export async function postDeleteBackups(
+  req: DeleteBackupsRequest,
+  dir?: string
+): Promise<DeleteBackupsResult> {
+  const token = await ensureToken();
+  const res = await fetch("/api/backups/delete", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-OpenCode-Cleaner-Token": token,
+    },
+    body: JSON.stringify({ ...req, dir }),
+  });
+  return handleJson<DeleteBackupsResult>(res);
 }

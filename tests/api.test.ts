@@ -4,7 +4,12 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createDemoFixture } from "../src/server/fixtures.js";
 import { startServer, type RunningServer } from "../src/server/index.js";
-import type { DeleteResult, ScanResponse, SessionDetail } from "../src/shared/types.js";
+import type {
+  DeleteBackupsResult,
+  DeleteResult,
+  ScanResponse,
+  SessionDetail,
+} from "../src/shared/types.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -88,5 +93,34 @@ describe("Local HTTP API", () => {
       await fetch(`${server.url}/api/scan`)
     ).json()) as ScanResponse;
     expect(after.sessions.length).toBe(10);
+    expect(after.overview.backups.length).toBe(1);
+
+    // Reject backup delete without CSRF token
+    const backupName = after.overview.backups[0].name;
+    const backupForbidden = await fetch(`${server.url}/api/backups/delete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ names: [backupName] }),
+    });
+    expect(backupForbidden.status).toBe(403);
+
+    // Authorized backup delete
+    const backupDelRes = await fetch(`${server.url}/api/backups/delete`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-OpenCode-Cleaner-Token": boot.token,
+      },
+      body: JSON.stringify({ names: [backupName] }),
+    });
+    expect(backupDelRes.status).toBe(200);
+    const backupDelBody = (await backupDelRes.json()) as DeleteBackupsResult;
+    expect(backupDelBody.deletedNames).toEqual([backupName]);
+    expect(backupDelBody.bytesFreed).toBeGreaterThan(0);
+
+    const afterBackupClean = (await (
+      await fetch(`${server.url}/api/scan`)
+    ).json()) as ScanResponse;
+    expect(afterBackupClean.overview.backups.length).toBe(0);
   });
 });

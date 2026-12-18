@@ -221,6 +221,16 @@ export interface MaintenanceResult {
   backupPath: string | null;
 }
 
+export interface DeleteBackupsRequest {
+  names: string[];
+}
+
+export interface DeleteBackupsResult {
+  deletedNames: string[];
+  bytesFreed: number;
+  warnings: string[];
+}
+
 export function makeSessionKey(source: StorageSource, id: string): string {
   return `${source}:${id}`;
 }

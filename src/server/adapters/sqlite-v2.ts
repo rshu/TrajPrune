@@ -53,6 +53,8 @@ export function detectEventSchema(
     seqCol: cols.has("seq") ? "seq" : null,
     timeCol: cols.has("time_created")
       ? "time_created"
+      : cols.has("created")
+      ? "created"
       : cols.has("created_at")
       ? "created_at"
       : null,
@@ -99,7 +101,7 @@ export function scanSqliteV2(
         ? "COALESCE(SUM(LENGTH(CAST(data AS BLOB))), 0)"
         : "0";
       const rows = db.all<{ session_id: string; cnt: number; bytes: number }>(
-        `SELECT session_id, COUNT(*) AS cnt, ${byteExpr} AS bytes FROM session_message GROUP BY session_id`
+        `SELECT session_id, COUNT(*) AS cnt, ${byteExpr} AS bytes FROM session_message GROUP BY +session_id`
       );
       for (const r of rows) {
         msgStats.set(r.session_id, {
@@ -119,7 +121,7 @@ export function scanSqliteV2(
         ? "COALESCE(SUM(LENGTH(CAST(data AS BLOB))), 0)"
         : "0";
       const rows = db.all<{ session_id: string; cnt: number; bytes: number }>(
-        `SELECT session_id, COUNT(*) AS cnt, ${byteExpr} AS bytes FROM session_part GROUP BY session_id`
+        `SELECT session_id, COUNT(*) AS cnt, ${byteExpr} AS bytes FROM session_part GROUP BY +session_id`
       );
       for (const r of rows) {
         partStats.set(r.session_id, {
@@ -138,7 +140,7 @@ export function scanSqliteV2(
       ? `COALESCE(SUM(LENGTH(CAST("${evSchema.dataCol}" AS BLOB))), 0)`
       : "0";
     const rows = db.all<{ agg_id: string; cnt: number; bytes: number }>(
-      `SELECT "${evSchema.aggCol}" AS agg_id, COUNT(*) AS cnt, ${byteExpr} AS bytes FROM event GROUP BY "${evSchema.aggCol}"`
+      `SELECT "${evSchema.aggCol}" AS agg_id, COUNT(*) AS cnt, ${byteExpr} AS bytes FROM event GROUP BY +"${evSchema.aggCol}"`
     );
     for (const r of rows) {
       if (r.agg_id) {
@@ -248,6 +250,29 @@ export function scanSqliteV2(
   return { available: true, sessions };
 }
 
+function buildOrphanEventConditions(
+  tables: Set<string>,
+  aggCol: string
+): string[] {
+  const conditions: string[] = [];
+  if (tables.has("session_v2")) {
+    conditions.push(`"${aggCol}" NOT IN (SELECT id FROM session_v2)`);
+  }
+  if (tables.has("session")) {
+    conditions.push(`"${aggCol}" NOT IN (SELECT id FROM session)`);
+  }
+  if (conditions.length === 0) return [];
+  // Exclude known non-session aggregates (global, project, workspace)
+  conditions.push(`"${aggCol}" != 'global'`);
+  if (tables.has("project")) {
+    conditions.push(`"${aggCol}" NOT IN (SELECT id FROM project)`);
+  }
+  if (tables.has("workspace")) {
+    conditions.push(`"${aggCol}" NOT IN (SELECT id FROM workspace)`);
+  }
+  return conditions;
+}
+
 export function getOrphanedEventStats(
   db: SqliteDb,
   tables: Set<string>
@@ -255,13 +280,7 @@ export function getOrphanedEventStats(
   const evSchema = detectEventSchema(db, tables);
   if (!evSchema) return { count: 0, bytes: 0, aggregateCount: 0 };
 
-  const conditions: string[] = [];
-  if (tables.has("session_v2")) {
-    conditions.push(`"${evSchema.aggCol}" NOT IN (SELECT id FROM session_v2)`);
-  }
-  if (tables.has("session")) {
-    conditions.push(`"${evSchema.aggCol}" NOT IN (SELECT id FROM session)`);
-  }
+  const conditions = buildOrphanEventConditions(tables, evSchema.aggCol);
   if (conditions.length === 0) {
     return { count: 0, bytes: 0, aggregateCount: 0 };
   }
@@ -287,13 +306,7 @@ export function purgeOrphanedEvents(db: SqliteDb): { eventsRemoved: number } {
   const evSchema = detectEventSchema(db, tables);
   if (!evSchema) return { eventsRemoved: 0 };
 
-  const conditions: string[] = [];
-  if (tables.has("session_v2")) {
-    conditions.push(`"${evSchema.aggCol}" NOT IN (SELECT id FROM session_v2)`);
-  }
-  if (tables.has("session")) {
-    conditions.push(`"${evSchema.aggCol}" NOT IN (SELECT id FROM session)`);
-  }
+  const conditions = buildOrphanEventConditions(tables, evSchema.aggCol);
   if (conditions.length === 0) return { eventsRemoved: 0 };
 
   db.exec("BEGIN IMMEDIATE;");
@@ -301,12 +314,194 @@ export function purgeOrphanedEvents(db: SqliteDb): { eventsRemoved: number } {
     const res = db.run(
       `DELETE FROM event WHERE ${conditions.join(" AND ")}`
     );
+    if (tables.has("event_sequence")) {
+      const seqCols = getTableColumns(db, "event_sequence");
+      if (seqCols.has("aggregate_id")) {
+        const seqConds = buildOrphanEventConditions(tables, "aggregate_id");
+        if (seqConds.length > 0) {
+          db.run(`DELETE FROM event_sequence WHERE ${seqConds.join(" AND ")}`);
+        }
+      }
+    }
     db.exec("COMMIT;");
     return { eventsRemoved: res.changes };
   } catch (err) {
     db.exec("ROLLBACK;");
     throw err;
   }
+}
+
+export function getSqliteV2Summary(
+  db: SqliteDb,
+  tables: Set<string>,
+  sessionId: string
+): SessionSummary | null {
+  if (!tables.has("session_v2")) return null;
+  const sCols = getTableColumns(db, "session_v2");
+  if (!sCols.has("id")) return null;
+
+  const diffSizeExpr = sCols.has("summary_diffs")
+    ? `COALESCE(LENGTH(CAST(s."summary_diffs" AS BLOB)), 0)`
+    : "0";
+  const selectCols = [
+    `s."id" AS id`,
+    optCol(sCols, "project_id"),
+    optCol(sCols, "parent_id"),
+    optCol(sCols, "slug"),
+    optCol(sCols, "directory"),
+    optCol(sCols, "path"),
+    optCol(sCols, "title"),
+    optCol(sCols, "version"),
+    optCol(sCols, "model"),
+    optCol(sCols, "cost"),
+    optCol(sCols, "tokens_input"),
+    optCol(sCols, "tokens_output"),
+    optCol(sCols, "tokens_reasoning"),
+    optCol(sCols, "time_created"),
+    optCol(sCols, "time_updated"),
+    optCol(sCols, "time_archived"),
+    `${diffSizeExpr} AS diff_bytes`,
+  ];
+
+  const row = db.get<Record<string, unknown>>(
+    `SELECT ${selectCols.join(", ")} FROM session_v2 s WHERE s."id" = ?`,
+    sessionId
+  );
+  if (!row) return null;
+
+  const id = String(row.id);
+  const projectId = typeof row.project_id === "string" ? row.project_id : null;
+  const parentId = typeof row.parent_id === "string" ? row.parent_id : null;
+
+  let projectDir: string | null = null;
+  if (projectId && tables.has("project")) {
+    const pCols = getTableColumns(db, "project");
+    const dirCol = pCols.has("worktree")
+      ? "worktree"
+      : pCols.has("directory")
+      ? "directory"
+      : null;
+    if (pCols.has("id") && dirCol) {
+      const pRow = db.get<{ dir: string | null }>(
+        `SELECT "${dirCol}" AS dir FROM project WHERE id = ?`,
+        projectId
+      );
+      projectDir = pRow?.dir ?? null;
+    }
+  }
+
+  let msgCount = 0;
+  let msgBytes = 0;
+  if (tables.has("session_message")) {
+    const mCols = getTableColumns(db, "session_message");
+    if (mCols.has("session_id")) {
+      const byteExpr = mCols.has("data")
+        ? "COALESCE(SUM(LENGTH(CAST(data AS BLOB))), 0)"
+        : "0";
+      const r = db.get<{ cnt: number; bytes: number }>(
+        `SELECT COUNT(*) AS cnt, ${byteExpr} AS bytes FROM session_message WHERE session_id = ?`,
+        id
+      );
+      msgCount = Number(r?.cnt ?? 0);
+      msgBytes = Number(r?.bytes ?? 0);
+    }
+  }
+
+  let partCount = 0;
+  let partBytes = 0;
+  if (tables.has("session_part")) {
+    const ptCols = getTableColumns(db, "session_part");
+    if (ptCols.has("session_id")) {
+      const byteExpr = ptCols.has("data")
+        ? "COALESCE(SUM(LENGTH(CAST(data AS BLOB))), 0)"
+        : "0";
+      const r = db.get<{ cnt: number; bytes: number }>(
+        `SELECT COUNT(*) AS cnt, ${byteExpr} AS bytes FROM session_part WHERE session_id = ?`,
+        id
+      );
+      partCount = Number(r?.cnt ?? 0);
+      partBytes = Number(r?.bytes ?? 0);
+    }
+  }
+
+  let evCount = 0;
+  let evBytes = 0;
+  const evSchema = detectEventSchema(db, tables);
+  if (evSchema) {
+    const byteExpr = evSchema.dataCol
+      ? `COALESCE(SUM(LENGTH(CAST("${evSchema.dataCol}" AS BLOB))), 0)`
+      : "0";
+    const r = db.get<{ cnt: number; bytes: number }>(
+      `SELECT COUNT(*) AS cnt, ${byteExpr} AS bytes FROM event WHERE "${evSchema.aggCol}" = ?`,
+      id
+    );
+    evCount = Number(r?.cnt ?? 0);
+    evBytes = Number(r?.bytes ?? 0);
+  }
+
+  const childKeys: string[] = [];
+  if (sCols.has("parent_id")) {
+    const children = db.all<{ id: string }>(
+      `SELECT id FROM session_v2 WHERE parent_id = ?`,
+      id
+    );
+    for (const c of children) childKeys.push(makeSessionKey("sqlite-v2", c.id));
+  }
+
+  const directory =
+    (typeof row.directory === "string" && row.directory) ||
+    (typeof row.path === "string" && row.path) ||
+    projectDir;
+  const slug = typeof row.slug === "string" ? row.slug : null;
+  const title =
+    (typeof row.title === "string" && row.title.trim()) || slug || id;
+  const timeCreated = normalizeEpochMs(row.time_created, 0);
+  const timeUpdated = normalizeEpochMs(row.time_updated, timeCreated);
+  const timeArchived =
+    row.time_archived !== null && row.time_archived !== undefined
+      ? normalizeEpochMs(row.time_archived, 0) || null
+      : null;
+  const diffBytes = Number(row.diff_bytes ?? 0);
+  const sessionOverhead = 512 + title.length * 2;
+
+  return {
+    key: makeSessionKey("sqlite-v2", id),
+    id,
+    source: "sqlite-v2",
+    title,
+    slug,
+    projectId,
+    directory,
+    parentId,
+    parentKey: parentId ? makeSessionKey("sqlite-v2", parentId) : null,
+    childKeys,
+    isSubagent: parentId !== null,
+    version: typeof row.version === "string" ? row.version : null,
+    model: extractModelLabel(row.model),
+    timeCreated,
+    timeUpdated,
+    timeArchived,
+    messageCount: msgCount,
+    partCount,
+    eventCount: evCount,
+    hasDiff: diffBytes > 2,
+    bytes: {
+      session: sessionOverhead,
+      messages: msgBytes,
+      parts: partBytes,
+      events: evBytes,
+      diffs: diffBytes,
+      total: sessionOverhead + msgBytes + partBytes + evBytes + diffBytes,
+    },
+    cost: typeof row.cost === "number" ? row.cost : null,
+    tokensInput: typeof row.tokens_input === "number" ? row.tokens_input : null,
+    tokensOutput:
+      typeof row.tokens_output === "number" ? row.tokens_output : null,
+    tokensReasoning:
+      typeof row.tokens_reasoning === "number" ? row.tokens_reasoning : null,
+    duplicateInSources: [],
+    isMigratedLegacy: false,
+  };
 }
 
 export function peekSqliteV2Session(
@@ -325,9 +520,17 @@ export function peekSqliteV2Session(
   const partsByMessage = new Map<string, PeekPart[]>();
   if (tables.has("session_part")) {
     const ptCols = getTableColumns(db, "session_part");
-    const orderBy = ptCols.has("time_created")
-      ? "ORDER BY time_created ASC, id ASC"
-      : "ORDER BY id ASC";
+    const orderBy = ptCols.has("ordinal")
+      ? ptCols.has("time_created")
+        ? "ORDER BY ordinal ASC, time_created ASC"
+        : "ORDER BY ordinal ASC"
+      : ptCols.has("id")
+      ? ptCols.has("time_created")
+        ? "ORDER BY time_created ASC, id ASC"
+        : "ORDER BY id ASC"
+      : ptCols.has("time_created")
+      ? "ORDER BY time_created ASC"
+      : "";
     const partRows = db.all<Record<string, unknown>>(
       `SELECT * FROM session_part WHERE session_id = ? ${orderBy}`,
       summary.id
@@ -335,7 +538,11 @@ export function peekSqliteV2Session(
     for (const pr of partRows) {
       const msgId = String(pr.message_id ?? "");
       const list = partsByMessage.get(msgId) ?? [];
-      list.push(normalizePart(String(pr.id ?? list.length), pr.data ?? pr));
+      const partId =
+        pr.id !== undefined && pr.id !== null
+          ? String(pr.id)
+          : `${msgId}:${pr.ordinal ?? list.length}`;
+      list.push(normalizePart(partId, pr.data ?? pr));
       partsByMessage.set(msgId, list);
     }
   }
@@ -512,7 +719,7 @@ export function deleteSqliteV2Sessions(
         );
       }
 
-      // Delete append-only event stream rows for these sessions
+      // Delete append-only event stream rows (and event_sequence entries) for these sessions
       if (evSchema) {
         const eRes = db.run(
           `DELETE FROM event WHERE "${evSchema.aggCol}" IN (${exPh})`,
@@ -520,6 +727,16 @@ export function deleteSqliteV2Sessions(
         );
         eventsRemoved += eRes.changes;
         rowsRemoved += eRes.changes;
+      }
+      if (tables.has("event_sequence")) {
+        const seqCols = getTableColumns(db, "event_sequence");
+        if (seqCols.has("aggregate_id")) {
+          const seqRes = db.run(
+            `DELETE FROM event_sequence WHERE aggregate_id IN (${exPh})`,
+            ...existingIds
+          );
+          rowsRemoved += seqRes.changes;
+        }
       }
 
       for (const [tbl, col] of orderedChildren) {

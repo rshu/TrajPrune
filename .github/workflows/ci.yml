@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    name: Node ${{ matrix.node-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["22", "24"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run unit & HTTP API tests
+        run: npm test
+
+      - name: Build production bundles
+        run: npm run build
+
+      - name: Smoke-test CLI bundle
+        run: |
+          node dist/server/cli.js --version
+          node dist/server/cli.js --help
+
+  bun:
+    name: Bun
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Build production bundles
+        run: bun run build
+
+      - name: Smoke-test CLI & bun:sqlite driver
+        run: |
+          bun dist/server/cli.js --version
+          bun -e '
+            import fs from "node:fs";
+            import os from "node:os";
+            import path from "node:path";
+            import { createDemoFixture } from "./src/server/fixtures.ts";
+            import { scanWorkspace, peekSession, deleteSessions } from "./src/server/scanner.ts";
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), "occ-ci-bun-"));
+            try {
+              await createDemoFixture(dir);
+              const scan = await scanWorkspace(dir);
+              if (scan.sessions.length !== 12) throw new Error("Expected 12 demo sessions");
+              const detail = await peekSession(dir, "sqlite-v2:ses_2x_recent_auth_101");
+              if (!detail || detail.messages.length < 2) throw new Error("Peek failed on Bun");
+              const res = await deleteSessions(dir, {
+                keys: ["sqlite-v2:ses_2x_dec_rag_102"],
+                createBackup: true,
+                vacuumAfter: true,
+                forceWhileRunning: true,
+              });
+              if (res.deletedBySource["sqlite-v2"] !== 1) throw new Error("Delete failed on Bun");
+              console.log("Bun SQLite smoke check passed:", res.deletedKeys);
+            } finally {
+              fs.rmSync(dir, { recursive: true, force: true });
+            }
+          '

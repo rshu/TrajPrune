@@ -3,8 +3,13 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { DeleteRequest, MaintenanceRequest } from "../shared/types.js";
+import type {
+  DeleteBackupsRequest,
+  DeleteRequest,
+  MaintenanceRequest,
+} from "../shared/types.js";
 import {
+  deleteBackups,
   detectRunningOpencode,
   expandUserPath,
   resolveDefaultDataDir,
@@ -230,6 +235,20 @@ export async function startServer(
         }
         const targetDir = resolveTargetDir(body.dir);
         const result = await runMaintenance(targetDir, body);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (pathname === "/api/backups/delete" && method === "POST") {
+        const body = await readJsonBody<
+          DeleteBackupsRequest & { dir?: string }
+        >(req);
+        if (!Array.isArray(body.names) || body.names.length === 0) {
+          sendJson(res, 400, { error: "names array is required" });
+          return;
+        }
+        const targetDir = resolveTargetDir(body.dir);
+        const result = deleteBackups(targetDir, body.names);
         sendJson(res, 200, result);
         return;
       }

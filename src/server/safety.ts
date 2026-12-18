@@ -2,7 +2,11 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { BackupEntry, RunningProcessInfo } from "../shared/types.js";
+import type {
+  BackupEntry,
+  DeleteBackupsResult,
+  RunningProcessInfo,
+} from "../shared/types.js";
 import { openSqlite } from "./sqlite-driver.js";
 
 export const BACKUPS_DIR_NAME = ".opencode-cleaner-backups";
@@ -233,6 +237,72 @@ export function listBackups(dataDir: string): BackupEntry[] {
   }
 
   return out.sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export function deleteBackups(
+  dataDir: string,
+  names: string[]
+): DeleteBackupsResult {
+  const backupsRoot = path.resolve(dataDir, BACKUPS_DIR_NAME);
+  const deletedNames: string[] = [];
+  const warnings: string[] = [];
+  let bytesFreed = 0;
+
+  if (!fs.existsSync(backupsRoot)) {
+    return { deletedNames, bytesFreed, warnings };
+  }
+
+  const uniqueNames = Array.from(new Set(names));
+  for (const rawName of uniqueNames) {
+    const name = typeof rawName === "string" ? rawName.trim() : "";
+    if (
+      !name ||
+      name === "." ||
+      name === ".." ||
+      name.includes("/") ||
+      name.includes("\\") ||
+      name.includes("\0") ||
+      path.basename(name) !== name
+    ) {
+      warnings.push(`Skipped invalid backup name: ${String(rawName)}`);
+      continue;
+    }
+
+    const target = path.resolve(backupsRoot, name);
+    if (!target.startsWith(backupsRoot + path.sep)) {
+      warnings.push(`Skipped unsafe backup path: ${name}`);
+      continue;
+    }
+
+    let lstat: fs.Stats;
+    try {
+      lstat = fs.lstatSync(target);
+    } catch {
+      warnings.push(`Backup not found: ${name}`);
+      continue;
+    }
+
+    if (lstat.isSymbolicLink()) {
+      warnings.push(`Skipped symlink backup entry: ${name}`);
+      continue;
+    }
+
+    const size = lstat.isDirectory() ? getDirectoryBytes(target) : lstat.size;
+    fs.rmSync(target, { recursive: true, force: true });
+    deletedNames.push(name);
+    bytesFreed += size;
+  }
+
+  // Remove the backups root directory if it is now completely empty
+  try {
+    if (fs.readdirSync(backupsRoot).length === 0) {
+      fs.rmdirSync(backupsRoot);
+    }
+  } catch {
+    // ignore if non-empty or already removed
+  }
+
+  return { deletedNames, bytesFreed, warnings };
 }
 
 export async function vacuumDatabase(dbPath: string): Promise<{

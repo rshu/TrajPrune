@@ -1,16 +1,24 @@
-import { useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   ArrowDown,
   ArrowUp,
-  CheckSquare,
+  ArrowUpDown,
+  Check,
+  ChevronLeft,
+  ChevronRight,
   CornerDownRight,
   Eye,
   FileDiff,
   GitBranch,
-  Square,
+  Inbox,
+  Minus,
   Trash2,
 } from "lucide-react";
+import {
+  getPreviewRangeKeys,
+  type AnchorMode,
+} from "../../shared/selection.js";
 import type { SessionSummary, SortField } from "../../shared/types.js";
 import {
   formatBytes,
@@ -25,11 +33,22 @@ interface Props {
   sessions: SessionSummary[];
   totalCount: number;
   selectedKeys: Set<string>;
+  selectedBytes: number;
+  anchorKey: string | null;
+  focusKey: string | null;
+  anchorMode: AnchorMode;
+  shiftHeld: boolean;
   activePeekKey: string | null;
+  compact?: boolean;
   sortBy: SortField;
   sortDir: "asc" | "desc";
   onSort: (field: SortField) => void;
   onToggleSelect: (key: string, shiftKey: boolean, orderedKeys: string[]) => void;
+  onRowClick: (
+    key: string,
+    modifiers: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean },
+    orderedKeys: string[]
+  ) => void;
   onSelectAllFiltered: () => void;
   onClearSelection: () => void;
   onInvertSelection: () => void;
@@ -37,23 +56,99 @@ interface Props {
   onRequestDelete: () => void;
 }
 
+function CheckboxBox({
+  state,
+  tone = "rose",
+}: {
+  state: "unchecked" | "checked" | "indeterminate";
+  tone?: "rose" | "amber";
+}) {
+  const checkedCls =
+    tone === "amber"
+      ? "border-amber-500 bg-amber-500 text-white dark:border-amber-400 dark:bg-amber-500 dark:text-zinc-950"
+      : "border-rose-600 bg-rose-600 text-white dark:border-rose-500 dark:bg-rose-500 dark:text-white";
+  return (
+    <span
+      className={`inline-flex h-4 w-4 items-center justify-center rounded-[4px] border transition ${
+        state === "unchecked"
+          ? "border-zinc-300 bg-white group-hover:border-zinc-400 dark:border-zinc-700 dark:bg-zinc-900 dark:group-hover:border-zinc-500"
+          : checkedCls
+      }`}
+    >
+      {state === "checked" && <Check className="h-3 w-3" strokeWidth={2.75} />}
+      {state === "indeterminate" && (
+        <Minus className="h-3 w-3" strokeWidth={2.75} />
+      )}
+    </span>
+  );
+}
+
 export function SessionTable({
   sessions,
   totalCount,
   selectedKeys,
+  selectedBytes,
+  anchorKey,
+  focusKey,
+  anchorMode,
+  shiftHeld,
   activePeekKey,
+  compact = false,
   sortBy,
   sortDir,
   onSort,
   onToggleSelect,
+  onRowClick,
   onSelectAllFiltered,
   onClearSelection,
   onInvertSelection,
   onPeek,
   onRequestDelete,
 }: Props) {
-  const orderedKeys = sessions.map((s) => s.key);
-  const filteredTotalBytes = sessions.reduce((acc, s) => acc + s.bytes.total, 0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(100);
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  const rowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
+
+  const orderedKeys = useMemo(() => sessions.map((s) => s.key), [sessions]);
+  const filteredTotalBytes = useMemo(
+    () => sessions.reduce((acc, s) => acc + s.bytes.total, 0),
+    [sessions]
+  );
+
+  const totalPages = Math.max(1, Math.ceil(sessions.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
+
+  // Keep keyboard-focused row visible across pagination & scroll into view
+  useEffect(() => {
+    if (!focusKey) return;
+    const idx = orderedKeys.indexOf(focusKey);
+    if (idx === -1) return;
+    const targetPage = Math.floor(idx / pageSize) + 1;
+    if (targetPage !== page) {
+      setPage(targetPage);
+    }
+    const raf = window.requestAnimationFrame(() => {
+      rowRefs.current.get(focusKey)?.scrollIntoView({ block: "nearest" });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [focusKey, orderedKeys, pageSize]);
+
+  const effectiveAnchor = anchorKey ?? focusKey ?? activePeekKey;
+  const previewRangeKeys = useMemo(() => {
+    if (!shiftHeld || !hoveredKey || !effectiveAnchor) return new Set<string>();
+    return getPreviewRangeKeys(effectiveAnchor, hoveredKey, orderedKeys);
+  }, [shiftHeld, hoveredKey, effectiveAnchor, orderedKeys]);
+
+  const pageStartIdx = (safePage - 1) * pageSize;
+  const visibleSessions = useMemo(
+    () => sessions.slice(pageStartIdx, pageStartIdx + pageSize),
+    [sessions, pageStartIdx, pageSize]
+  );
 
   let selectedInViewCount = 0;
   for (const s of sessions) {
@@ -61,53 +156,79 @@ export function SessionTable({
   }
   const allInViewSelected =
     sessions.length > 0 && selectedInViewCount === sessions.length;
+  const someInViewSelected =
+    selectedInViewCount > 0 && selectedInViewCount < sessions.length;
 
-  // Estimate bytes for selected sessions visible in current list or overall
+  const headerCheckboxState: "unchecked" | "checked" | "indeterminate" =
+    allInViewSelected
+      ? "checked"
+      : someInViewSelected
+      ? "indeterminate"
+      : "unchecked";
+
   const selectedCount = selectedKeys.size;
   const headerRef = useRef<HTMLDivElement>(null);
 
   const renderSortIcon = (field: SortField) => {
-    if (sortBy !== field) return null;
+    if (sortBy !== field) {
+      return (
+        <ArrowUpDown className="h-3 w-3 opacity-30 transition group-hover:opacity-80" />
+      );
+    }
     return sortDir === "asc" ? (
-      <ArrowUp className="h-3 w-3 text-amber-400" />
+      <ArrowUp className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
     ) : (
-      <ArrowDown className="h-3 w-3 text-amber-400" />
+      <ArrowDown className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
     );
   };
 
+  const colCount = compact ? 5 : 7;
+
   return (
-    <div className="flex flex-col overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/50">
+    <div className="flex flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-xs dark:border-zinc-800 dark:bg-zinc-900/50 dark:shadow-none">
       {/* Action / Bulk Selection Bar */}
       <div
         ref={headerRef}
-        className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/90 px-3.5 py-2.5 text-xs"
+        className="flex flex-wrap items-center justify-between gap-2.5 border-b border-zinc-200 bg-zinc-50/90 px-4 py-2.5 text-[13px] dark:border-zinc-800 dark:bg-zinc-900/90"
       >
-        <div className="flex flex-wrap items-center gap-2 text-zinc-300">
-          <span className="font-medium">
-            Showing <span className="font-mono text-zinc-100">{sessions.length}</span> of{" "}
-            <span className="font-mono text-zinc-400">{totalCount}</span> sessions
+        <div className="flex flex-wrap items-center gap-2 text-zinc-700 dark:text-zinc-300">
+          <span className="font-medium tabular-nums">
+            Showing{" "}
+            <span className="font-mono text-zinc-900 dark:text-zinc-50">
+              {sessions.length === 0
+                ? "0"
+                : sessions.length > pageSize
+                ? `${(pageStartIdx + 1).toLocaleString()}–${Math.min(
+                    pageStartIdx + pageSize,
+                    sessions.length
+                  ).toLocaleString()} of ${sessions.length.toLocaleString()}`
+                : sessions.length.toLocaleString()}
+            </span>{" "}
+            <span className="text-zinc-500 dark:text-zinc-400">
+              ({totalCount.toLocaleString()} total)
+            </span>
           </span>
-          <span className="text-zinc-600">·</span>
-          <span className="font-mono text-zinc-400">
+          <span className="text-zinc-300 dark:text-zinc-700">·</span>
+          <span className="font-mono text-xs tabular-nums text-zinc-600 dark:text-zinc-400">
             {formatBytes(filteredTotalBytes)} matching
           </span>
 
-          <div className="ml-2 flex items-center gap-1">
+          <div className="ml-1 flex items-center gap-1.5">
             <button
               type="button"
               onClick={allInViewSelected ? onClearSelection : onSelectAllFiltered}
               disabled={sessions.length === 0}
-              className="rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-700 disabled:opacity-40"
+              className="rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 active:scale-[0.98] disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
             >
               {allInViewSelected
                 ? "Unselect all"
-                : `Select all matching (${sessions.length})`}
+                : `Select all (${sessions.length.toLocaleString()})`}
             </button>
             {sessions.length > 0 && (
               <button
                 type="button"
                 onClick={onInvertSelection}
-                className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+                className="rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-xs text-zinc-600 transition hover:border-zinc-300 hover:text-zinc-900 active:scale-[0.98] dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200"
               >
                 Invert
               </button>
@@ -116,10 +237,17 @@ export function SessionTable({
               <button
                 type="button"
                 onClick={onClearSelection}
-                className="rounded-md px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-200"
+                className="rounded-md px-2 py-1 text-xs text-zinc-500 transition hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
               >
-                Clear ({selectedCount})
+                Clear ({selectedCount.toLocaleString()})
               </button>
+            )}
+            {previewRangeKeys.size > 0 && (
+              <span className="animate-occ-fade rounded-md border border-rose-300/80 bg-rose-50 px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-200">
+                Shift {anchorMode === "deselect" ? "unselect" : "select"}:{" "}
+                {previewRangeKeys.size.toLocaleString()} row
+                {previewRangeKeys.size === 1 ? "" : "s"}
+              </span>
             )}
           </div>
         </div>
@@ -128,58 +256,59 @@ export function SessionTable({
           type="button"
           onClick={onRequestDelete}
           disabled={selectedCount === 0}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-rose-500 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500"
+          className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 text-[13px] font-semibold tabular-nums text-white shadow-xs transition hover:bg-rose-500 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400 disabled:shadow-none dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500"
         >
           <Trash2 className="h-3.5 w-3.5" />
-          Remove selected ({selectedCount})
+          <span>
+            Remove selected ({selectedCount.toLocaleString()}
+            {selectedCount > 0 ? ` · ${formatBytes(selectedBytes)}` : ""})
+          </span>
         </button>
       </div>
 
       {/* Table */}
       <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-left text-xs">
+        <table className="w-full border-collapse text-left">
           <thead>
-            <tr className="border-b border-zinc-800 bg-zinc-950/60 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
-              <th className="w-10 px-3 py-2.5">
+            <tr className="border-b border-zinc-200 bg-zinc-50/80 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-400">
+              <th className="w-10 px-3.5 py-2.5">
                 <button
                   type="button"
-                  aria-label="Toggle select all visible"
+                  aria-label="Toggle select all matching"
                   onClick={
                     allInViewSelected ? onClearSelection : onSelectAllFiltered
                   }
-                  className="text-zinc-400 hover:text-zinc-200"
+                  className="group flex items-center"
                 >
-                  {allInViewSelected ? (
-                    <CheckSquare className="h-4 w-4 text-amber-400" />
-                  ) : (
-                    <Square className="h-4 w-4" />
-                  )}
+                  <CheckboxBox state={headerCheckboxState} tone="amber" />
                 </button>
               </th>
               <th className="px-3 py-2.5">
                 <button
                   type="button"
                   onClick={() => onSort("title")}
-                  className="inline-flex items-center gap-1 hover:text-zinc-300"
+                  className="group inline-flex items-center gap-1.5 transition hover:text-zinc-900 dark:hover:text-zinc-100"
                 >
                   Session {renderSortIcon("title")}
                 </button>
               </th>
               <th className="w-28 px-3 py-2.5">Storage</th>
-              <th className="w-28 px-3 py-2.5">
-                <button
-                  type="button"
-                  onClick={() => onSort("messageCount")}
-                  className="inline-flex items-center gap-1 hover:text-zinc-300"
-                >
-                  Turns {renderSortIcon("messageCount")}
-                </button>
-              </th>
-              <th className="w-36 px-3 py-2.5">
+              {!compact && (
+                <th className="w-28 px-3 py-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onSort("messageCount")}
+                    className="group inline-flex items-center gap-1.5 transition hover:text-zinc-900 dark:hover:text-zinc-100"
+                  >
+                    Turns {renderSortIcon("messageCount")}
+                  </button>
+                </th>
+              )}
+              <th className="w-32 px-3 py-2.5">
                 <button
                   type="button"
                   onClick={() => onSort("totalBytes")}
-                  className="inline-flex items-center gap-1 hover:text-zinc-300"
+                  className="group inline-flex items-center gap-1.5 transition hover:text-zinc-900 dark:hover:text-zinc-100"
                 >
                   Size {renderSortIcon("totalBytes")}
                 </button>
@@ -188,43 +317,95 @@ export function SessionTable({
                 <button
                   type="button"
                   onClick={() => onSort("timeUpdated")}
-                  className="inline-flex items-center gap-1 hover:text-zinc-300"
+                  className="group inline-flex items-center gap-1.5 transition hover:text-zinc-900 dark:hover:text-zinc-100"
                 >
                   Updated {renderSortIcon("timeUpdated")}
                 </button>
               </th>
-              <th className="w-20 px-3 py-2.5 text-right">Peek</th>
+              {!compact && (
+                <th className="w-20 px-3.5 py-2.5 text-right">Peek</th>
+              )}
             </tr>
           </thead>
 
-          <tbody className="divide-y divide-zinc-800/70">
+          <tbody
+            onMouseLeave={() => setHoveredKey(null)}
+            className={`divide-y divide-zinc-200/75 dark:divide-zinc-800/70 ${
+              shiftHeld ? "select-none" : ""
+            }`}
+          >
             {sessions.length === 0 ? (
               <tr>
-                <td
-                  colSpan={7}
-                  className="px-4 py-12 text-center text-sm text-zinc-500"
-                >
-                  No sessions match the current filters.
+                <td colSpan={colCount} className="px-4 py-16 text-center">
+                  <div className="mx-auto flex max-w-xs flex-col items-center gap-2 text-zinc-500">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-zinc-200 bg-zinc-50 text-zinc-400 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-500">
+                      <Inbox className="h-5 w-5" />
+                    </div>
+                    <div className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
+                      No matching sessions
+                    </div>
+                    <p className="text-xs text-zinc-500">
+                      Try adjusting your date range, storage filter, or search
+                      query.
+                    </p>
+                  </div>
                 </td>
               </tr>
             ) : (
-              sessions.map((s) => {
+              visibleSessions.map((s) => {
                 const checked = selectedKeys.has(s.key);
                 const peeking = activePeekKey === s.key;
+                const focused = focusKey === s.key;
+                const inPreview = previewRangeKeys.has(s.key);
+                const isAnchor = shiftHeld && effectiveAnchor === s.key;
                 return (
                   <tr
                     key={s.key}
-                    onClick={() => onPeek(s.key)}
-                    className={`cursor-pointer transition ${
+                    ref={(el) => {
+                      if (el) rowRefs.current.set(s.key, el);
+                      else rowRefs.current.delete(s.key);
+                    }}
+                    aria-selected={checked}
+                    onMouseEnter={() => setHoveredKey(s.key)}
+                    onMouseDown={(e) => {
+                      if (e.shiftKey || e.metaKey || e.ctrlKey) {
+                        e.preventDefault();
+                      }
+                    }}
+                    onClick={(e) =>
+                      onRowClick(
+                        s.key,
+                        {
+                          shiftKey: e.shiftKey,
+                          metaKey: e.metaKey,
+                          ctrlKey: e.ctrlKey,
+                        },
+                        orderedKeys
+                      )
+                    }
+                    className={`group cursor-pointer transition-colors ${
                       peeking
-                        ? "bg-amber-500/10"
+                        ? "bg-amber-50/90 shadow-[inset_3px_0_0_0_rgb(245_158_11)] dark:bg-amber-500/10 dark:shadow-[inset_3px_0_0_0_rgb(251_191_36)]"
+                        : inPreview && anchorMode === "deselect"
+                        ? "bg-zinc-100/90 shadow-[inset_3px_0_0_0_rgb(161_161_170)] dark:bg-zinc-800/70 dark:shadow-[inset_3px_0_0_0_rgb(113_113_122)]"
+                        : inPreview
+                        ? "bg-rose-50/95 shadow-[inset_3px_0_0_0_rgb(244_63_94)] dark:bg-rose-500/15 dark:shadow-[inset_3px_0_0_0_rgb(251_113_133)]"
                         : checked
-                        ? "bg-rose-500/[0.07] hover:bg-rose-500/[0.11]"
-                        : "hover:bg-zinc-800/40"
+                        ? "bg-rose-50/80 hover:bg-rose-50 dark:bg-rose-500/[0.07] dark:hover:bg-rose-500/[0.11]"
+                        : "hover:bg-zinc-50/90 dark:hover:bg-zinc-800/45"
+                    } ${
+                      focused && !peeking
+                        ? "ring-1 ring-inset ring-amber-400/70 dark:ring-amber-400/50"
+                        : ""
                     }`}
                   >
                     <td
-                      className="px-3 py-2.5 align-top"
+                      className="px-3.5 py-3 align-top"
+                      onMouseDown={(e) => {
+                        if (e.shiftKey || e.metaKey || e.ctrlKey) {
+                          e.preventDefault();
+                        }
+                      }}
                       onClick={(e) => {
                         e.stopPropagation();
                         onToggleSelect(s.key, e.shiftKey, orderedKeys);
@@ -233,35 +414,40 @@ export function SessionTable({
                       <button
                         type="button"
                         aria-label={`Select ${s.title}`}
-                        className="mt-0.5 text-zinc-400 hover:text-zinc-200"
+                        title={
+                          isAnchor
+                            ? "Range anchor — Shift+Click another row to extend"
+                            : "Click to select · Shift+Click for range"
+                        }
+                        className={`mt-0.5 flex items-center rounded-[5px] ${
+                          isAnchor
+                            ? "ring-2 ring-amber-500/60 ring-offset-1 ring-offset-white dark:ring-offset-zinc-950"
+                            : ""
+                        }`}
                       >
-                        {checked ? (
-                          <CheckSquare className="h-4 w-4 text-rose-400" />
-                        ) : (
-                          <Square className="h-4 w-4" />
-                        )}
+                        <CheckboxBox state={checked ? "checked" : "unchecked"} />
                       </button>
                     </td>
 
-                    <td className="max-w-md px-3 py-2.5 align-top">
+                    <td className="max-w-md px-3 py-3 align-top">
                       <div className="flex items-start gap-1.5">
                         {s.isSubagent && (
                           <CornerDownRight
-                            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-500"
+                            className="mt-1 h-3.5 w-3.5 shrink-0 text-zinc-400 dark:text-zinc-500"
                             aria-label="Subagent session"
                           />
                         )}
                         <div className="min-w-0 flex-1">
-                          <div className="truncate font-medium text-zinc-100">
+                          <div className="truncate text-[13.5px] font-medium leading-snug text-zinc-900 dark:text-zinc-100">
                             {s.title}
                           </div>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-zinc-500">
-                            <span>{s.id}</span>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11.5px] text-zinc-500">
+                            <span className="truncate">{s.id}</span>
                             {s.directory && (
                               <>
                                 <span>·</span>
                                 <span
-                                  className="truncate text-zinc-400"
+                                  className="truncate text-zinc-600 dark:text-zinc-400"
                                   title={s.directory}
                                 >
                                   {shortenPath(s.directory)}
@@ -269,113 +455,129 @@ export function SessionTable({
                               </>
                             )}
                           </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-1">
-                            {s.isMigratedLegacy && (
-                              <span className="rounded border border-violet-500/40 bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-medium text-violet-300">
-                                Migrated to 2.x
-                              </span>
-                            )}
-                            {!s.isMigratedLegacy &&
-                              s.duplicateInSources.length > 0 && (
-                                <span className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">
-                                  Also in{" "}
-                                  {s.duplicateInSources
-                                    .map(sourceLabel)
-                                    .join(", ")}
+                          {(s.isMigratedLegacy ||
+                            s.duplicateInSources.length > 0 ||
+                            s.childKeys.length > 0 ||
+                            s.timeArchived !== null ||
+                            s.hasDiff) && (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                              {s.isMigratedLegacy && (
+                                <span className="rounded-md border border-violet-300 bg-violet-50 px-1.5 py-0.5 text-[11px] font-medium text-violet-700 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-300">
+                                  Migrated to 2.x
                                 </span>
                               )}
-                            {s.childKeys.length > 0 && (
-                              <span className="inline-flex items-center gap-0.5 rounded border border-zinc-700 bg-zinc-800/80 px-1.5 py-0.5 text-[10px] text-zinc-300">
-                                <GitBranch className="h-2.5 w-2.5" />
-                                {s.childKeys.length} subagent
-                                {s.childKeys.length > 1 ? "s" : ""}
-                              </span>
-                            )}
-                            {s.timeArchived !== null && (
-                              <span className="inline-flex items-center gap-0.5 rounded border border-zinc-700 bg-zinc-800/80 px-1.5 py-0.5 text-[10px] text-zinc-400">
-                                <Archive className="h-2.5 w-2.5" />
-                                Archived
-                              </span>
-                            )}
-                            {s.hasDiff && (
-                              <span className="inline-flex items-center gap-0.5 rounded border border-zinc-700 bg-zinc-800/80 px-1.5 py-0.5 text-[10px] text-zinc-400">
-                                <FileDiff className="h-2.5 w-2.5" />
-                                Diffs
-                              </span>
-                            )}
-                          </div>
+                              {!s.isMigratedLegacy &&
+                                s.duplicateInSources.length > 0 && (
+                                  <span className="rounded-md border border-zinc-200 bg-zinc-100 px-1.5 py-0.5 text-[11px] text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400">
+                                    Also in{" "}
+                                    {s.duplicateInSources
+                                      .map(sourceLabel)
+                                      .join(", ")}
+                                  </span>
+                                )}
+                              {s.childKeys.length > 0 && (
+                                <span className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-zinc-100 px-1.5 py-0.5 text-[11px] text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300">
+                                  <GitBranch className="h-3 w-3" />
+                                  {s.childKeys.length} subagent
+                                  {s.childKeys.length > 1 ? "s" : ""}
+                                </span>
+                              )}
+                              {s.timeArchived !== null && (
+                                <span className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-zinc-100 px-1.5 py-0.5 text-[11px] text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-400">
+                                  <Archive className="h-3 w-3" />
+                                  Archived
+                                </span>
+                              )}
+                              {s.hasDiff && (
+                                <span className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-zinc-100 px-1.5 py-0.5 text-[11px] text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-400">
+                                  <FileDiff className="h-3 w-3" />
+                                  Diffs
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
                     </td>
 
-                    <td className="px-3 py-2.5 align-top">
+                    <td className="px-3 py-3 align-top">
                       <span
-                        className={`inline-flex rounded-md border px-2 py-0.5 text-[11px] font-medium ${sourceBadgeClasses(
+                        className={`inline-flex rounded-md border px-2 py-0.5 text-[11px] font-semibold ${sourceBadgeClasses(
                           s.source
                         )}`}
                       >
                         {sourceLabel(s.source)}
                       </span>
                       {s.version && (
-                        <div className="mt-1 font-mono text-[10px] text-zinc-500">
+                        <div className="mt-1 font-mono text-[11px] tabular-nums text-zinc-500">
                           v{s.version}
                         </div>
                       )}
                     </td>
 
-                    <td className="px-3 py-2.5 align-top font-mono text-zinc-300">
-                      <div>{s.messageCount} msgs</div>
-                      <div className="text-[10px] text-zinc-500">
-                        {s.eventCount > 0
-                          ? `${s.eventCount} events`
-                          : s.partCount > 0
-                          ? `${s.partCount} parts`
-                          : "—"}
-                      </div>
-                    </td>
+                    {!compact && (
+                      <td className="px-3 py-3 align-top font-mono text-[13px] tabular-nums text-zinc-700 dark:text-zinc-300">
+                        <div>{s.messageCount.toLocaleString()} msgs</div>
+                        <div className="mt-0.5 text-[11px] text-zinc-500">
+                          {s.eventCount > 0
+                            ? `${s.eventCount.toLocaleString()} events`
+                            : s.partCount > 0
+                            ? `${s.partCount.toLocaleString()} parts`
+                            : "—"}
+                        </div>
+                      </td>
+                    )}
 
-                    <td className="px-3 py-2.5 align-top font-mono">
-                      <div className="font-medium text-zinc-200">
+                    <td className="px-3 py-3 align-top font-mono text-[13px] tabular-nums">
+                      <div className="font-medium text-zinc-900 dark:text-zinc-100">
                         {formatBytes(s.bytes.total)}
                       </div>
-                      {s.bytes.events > 0 && (
-                        <div className="text-[10px] text-amber-400/90">
-                          {formatBytes(s.bytes.events)} events
+                      {compact ? (
+                        <div className="mt-0.5 text-[11px] text-zinc-500">
+                          {s.messageCount.toLocaleString()} msgs
                         </div>
+                      ) : (
+                        s.bytes.events > 0 && (
+                          <div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-400/90">
+                            {formatBytes(s.bytes.events)} events
+                          </div>
+                        )
                       )}
                     </td>
 
                     <td
-                      className="px-3 py-2.5 align-top"
+                      className="px-3 py-3 align-top"
                       title={`Updated: ${formatDateTime(
                         s.timeUpdated
                       )}\nCreated: ${formatDateTime(s.timeCreated)}`}
                     >
-                      <div className="text-zinc-200">
+                      <div className="text-[13px] font-medium tabular-nums text-zinc-800 dark:text-zinc-200">
                         {formatRelativeTime(s.timeUpdated)}
                       </div>
-                      <div className="font-mono text-[10px] text-zinc-500">
+                      <div className="mt-0.5 font-mono text-[11px] tabular-nums text-zinc-500">
                         {formatDateTime(s.timeUpdated)}
                       </div>
                     </td>
 
-                    <td className="px-3 py-2.5 text-right align-top">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onPeek(s.key);
-                        }}
-                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
-                          peeking
-                            ? "border-amber-500/60 bg-amber-500/20 text-amber-200"
-                            : "border-zinc-700 bg-zinc-800 text-zinc-300 hover:bg-zinc-700"
-                        }`}
-                      >
-                        <Eye className="h-3 w-3" />
-                        Peek
-                      </button>
-                    </td>
+                    {!compact && (
+                      <td className="px-3.5 py-3 text-right align-top">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onPeek(s.key);
+                          }}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition active:scale-[0.97] ${
+                            peeking
+                              ? "border-amber-400 bg-amber-100 text-amber-900 dark:border-amber-500/60 dark:bg-amber-500/20 dark:text-amber-200"
+                              : "border-zinc-300 bg-white text-zinc-700 opacity-85 group-hover:opacity-100 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                          }`}
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          Peek
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 );
               })
@@ -383,6 +585,96 @@ export function SessionTable({
           </tbody>
         </table>
       </div>
+
+      {/* Footer: Selection Shortcuts + Pagination */}
+      {sessions.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-zinc-200 bg-zinc-50/90 px-4 py-2.5 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900/80 dark:text-zinc-400">
+          <div className="flex flex-wrap items-center gap-3">
+            {sessions.length > 50 && (
+              <div className="flex items-center gap-2">
+                <span>Rows:</span>
+                <select
+                  aria-label="Rows per page"
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setPage(1);
+                  }}
+                  className="rounded-md border border-zinc-300 bg-white px-2 py-1 font-mono text-xs tabular-nums text-zinc-800 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+                >
+                  <option value={50} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">50</option>
+                  <option value={100} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">100</option>
+                  <option value={250} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">250</option>
+                </select>
+              </div>
+            )}
+            <div className="hidden flex-wrap items-center gap-2 text-[11px] text-zinc-500 sm:flex">
+              <span className="inline-flex items-center gap-1">
+                <kbd className="rounded border border-zinc-300 bg-white px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400">
+                  Shift
+                </kbd>
+                <span>+ Click / ↑↓ range</span>
+              </span>
+              <span className="text-zinc-300 dark:text-zinc-700">·</span>
+              <span className="inline-flex items-center gap-1">
+                <kbd className="rounded border border-zinc-300 bg-white px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400">
+                  Space
+                </kbd>
+                <span>toggle</span>
+              </span>
+              <span className="text-zinc-300 dark:text-zinc-700">·</span>
+              <span className="inline-flex items-center gap-1">
+                <kbd className="rounded border border-zinc-300 bg-white px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400">
+                  ⌘/Ctrl
+                </kbd>
+                <span>+ Click multi</span>
+              </span>
+            </div>
+          </div>
+
+          {sessions.length > 50 && (
+            <div className="flex items-center gap-1.5">
+              <span className="mr-1.5 font-mono text-xs tabular-nums text-zinc-600 dark:text-zinc-400">
+                Page {safePage.toLocaleString()} / {totalPages.toLocaleString()}
+              </span>
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setPage(1)}
+                className="rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              >
+                First
+              </button>
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="inline-flex items-center gap-0.5 rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                Prev
+              </button>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="inline-flex items-center gap-0.5 rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              >
+                Next
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage(totalPages)}
+                className="rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              >
+                Last
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -1,10 +1,13 @@
+import { useEffect, useState, type KeyboardEvent } from "react";
 import {
   ArrowLeftRight,
   Calendar,
+  ChevronDown,
   Clock,
   Copy,
   RotateCcw,
   Search,
+  X,
 } from "lucide-react";
 import type {
   DateFilterMode,
@@ -39,9 +42,52 @@ export function FilterBar({
   const mode: DateFilterMode = filter.dateMode ?? "all";
   const dateField = filter.dateField ?? "timeUpdated";
   const selectedSources = filter.sources ?? [];
+  const defaultDays = mode === "older_than_days" ? 30 : 7;
+  const [daysInput, setDaysInput] = useState<string>(() =>
+    String(filter.days ?? defaultDays)
+  );
+
+  useEffect(() => {
+    const target = String(filter.days ?? defaultDays);
+    setDaysInput((prev) => (prev === "" ? prev : target));
+  }, [filter.days, defaultDays]);
 
   const update = (patch: Partial<FilterParams>) => {
     onChange({ ...filter, ...patch });
+  };
+
+  const applyPresetDays = (d: number) => {
+    setDaysInput(String(d));
+    update({ days: d });
+  };
+
+  const handleDaysChange = (raw: string) => {
+    const digits = raw.replace(/\D/g, "");
+    if (digits === "") {
+      setDaysInput("");
+      return;
+    }
+    const normalized = digits.replace(/^0+(?=\d)/, "");
+    const clamped = Math.min(3650, Math.max(0, Number(normalized)));
+    setDaysInput(String(clamped));
+    update({ days: clamped });
+  };
+
+  const handleDaysBlur = () => {
+    if (daysInput.trim() === "") {
+      setDaysInput(String(filter.days ?? defaultDays));
+    }
+  };
+
+  const handleDaysKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      e.preventDefault();
+      const cur = filter.days ?? defaultDays;
+      const next =
+        e.key === "ArrowUp" ? Math.min(3650, cur + 1) : Math.max(0, cur - 1);
+      setDaysInput(String(next));
+      update({ days: next });
+    }
   };
 
   const toggleSource = (src: StorageSource) => {
@@ -53,9 +99,13 @@ export function FilterBar({
 
   const setDateMode = (nextMode: DateFilterMode) => {
     if (nextMode === "within_days") {
-      update({ dateMode: nextMode, days: filter.days ?? 7 });
+      const nextDays = filter.days ?? 7;
+      setDaysInput(String(nextDays));
+      update({ dateMode: nextMode, days: nextDays });
     } else if (nextMode === "older_than_days") {
-      update({ dateMode: nextMode, days: filter.days ?? 30 });
+      const nextDays = filter.days ?? 30;
+      setDaysInput(String(nextDays));
+      update({ dateMode: nextMode, days: nextDays });
     } else if (nextMode === "between") {
       const now = new Date();
       const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -69,7 +119,9 @@ export function FilterBar({
     }
   };
 
-  const applyQuickRange = (preset: "this_month" | "last_month" | "dec_1_15") => {
+  const applyQuickRange = (
+    preset: "this_month" | "last_month" | "last_90d" | "this_year"
+  ) => {
     const now = new Date();
     const y = now.getFullYear();
     const m = now.getMonth();
@@ -85,42 +137,54 @@ export function FilterBar({
         dateFrom: toDateInputValue(new Date(y, m - 1, 1)),
         dateTo: toDateInputValue(new Date(y, m, 0)),
       });
+    } else if (preset === "last_90d") {
+      const from = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
+      update({
+        dateMode: "between",
+        dateFrom: toDateInputValue(from),
+        dateTo: toDateInputValue(now),
+      });
     } else {
       update({
         dateMode: "between",
-        dateFrom: `${y}-12-01`,
-        dateTo: `${y}-12-15`,
+        dateFrom: `${y}-01-01`,
+        dateTo: toDateInputValue(now),
       });
     }
   };
 
-  const hasActiveFilters =
-    mode !== "all" ||
-    selectedSources.length > 0 ||
-    Boolean(filter.search?.trim()) ||
-    Boolean(filter.project) ||
-    (filter.roleFilter && filter.roleFilter !== "all") ||
-    (filter.archivedFilter && filter.archivedFilter !== "all") ||
-    Boolean(filter.onlyLegacyDuplicates) ||
-    Boolean(filter.minBytes);
+  const activeFilterCount = [
+    mode !== "all",
+    selectedSources.length > 0,
+    Boolean(filter.search?.trim()),
+    Boolean(filter.project),
+    Boolean(filter.roleFilter && filter.roleFilter !== "all"),
+    Boolean(filter.archivedFilter && filter.archivedFilter !== "all"),
+    Boolean(filter.onlyLegacyDuplicates),
+    Boolean(filter.minBytes),
+  ].filter(Boolean).length;
+
+  const selectClass =
+    "h-8.5 appearance-none rounded-lg border border-zinc-300 bg-white pl-2.5 pr-7 text-[13px] text-zinc-800 shadow-2xs transition focus:border-amber-500/70 focus:ring-2 focus:ring-amber-500/15 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200 dark:shadow-none dark:focus:border-amber-400/60";
+  const optionClass = "bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100";
 
   return (
-    <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5">
+    <div className="space-y-3 rounded-xl border border-zinc-200 bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/60 dark:shadow-none">
       {/* Row 1: Date & Range Filtering */}
       <div className="flex flex-wrap items-center gap-2">
-        <div className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-400">
-          <Calendar className="h-3.5 w-3.5 text-amber-400" />
+        <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+          <Calendar className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
           <span>Range</span>
         </div>
 
         {/* Mode segmented selector */}
-        <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-xs">
+        <div className="inline-flex flex-wrap rounded-lg border border-zinc-200 bg-zinc-100/90 p-0.5 text-[13px] dark:border-zinc-800 dark:bg-zinc-950">
           {(
             [
               ["all", "All time"],
-              ["within_days", "Less than N days"],
+              ["within_days", "Last N days"],
               ["older_than_days", "Older than N days"],
-              ["between", "Custom date range"],
+              ["between", "Date range"],
             ] as const
           ).map(([value, label]) => (
             <button
@@ -129,8 +193,8 @@ export function FilterBar({
               onClick={() => setDateMode(value)}
               className={`rounded-md px-2.5 py-1 font-medium transition ${
                 mode === value
-                  ? "bg-zinc-800 text-zinc-100 shadow-sm"
-                  : "text-zinc-400 hover:text-zinc-200"
+                  ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-50 dark:shadow-sm"
+                  : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
               }`}
             >
               {label}
@@ -139,8 +203,8 @@ export function FilterBar({
         </div>
 
         {/* Timestamp field toggle */}
-        <div className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-xs text-zinc-400">
-          <Clock className="h-3 w-3" />
+        <div className="relative inline-flex items-center">
+          <Clock className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
           <select
             aria-label="Timestamp field"
             value={dateField}
@@ -149,15 +213,16 @@ export function FilterBar({
                 dateField: e.target.value as "timeUpdated" | "timeCreated",
               })
             }
-            className="bg-transparent text-zinc-200 focus:outline-none"
+            className={`${selectClass} pl-7`}
           >
-            <option value="timeUpdated" className="bg-zinc-900">
+            <option value="timeUpdated" className={optionClass}>
               Updated
             </option>
-            <option value="timeCreated" className="bg-zinc-900">
+            <option value="timeCreated" className={optionClass}>
               Created
             </option>
           </select>
+          <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
         </div>
 
         {/* Invert range toggle */}
@@ -166,29 +231,32 @@ export function FilterBar({
             type="button"
             onClick={() => update({ invertDateRange: !filter.invertDateRange })}
             title="Match sessions OUTSIDE the selected time window (keep matching range, select everything else)"
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+            className={`inline-flex h-8.5 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium transition active:scale-[0.98] ${
               filter.invertDateRange
-                ? "border-rose-500/50 bg-rose-500/15 text-rose-200"
-                : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+                ? "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-500/50 dark:bg-rose-500/15 dark:text-rose-200"
+                : "border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-zinc-300 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200"
             }`}
           >
-            <ArrowLeftRight className="h-3 w-3" />
+            <ArrowLeftRight className="h-3.5 w-3.5" />
             {filter.invertDateRange ? "Outside range" : "Inside range"}
           </button>
         )}
 
         <div className="ml-auto flex items-center gap-2">
-          <span className="hidden rounded-md bg-zinc-950 px-2 py-1 font-mono text-[11px] text-zinc-400 md:inline">
+          <span className="hidden rounded-md bg-zinc-100 px-2.5 py-1 font-mono text-xs tabular-nums text-zinc-600 dark:bg-zinc-950 dark:text-zinc-400 md:inline">
             {describeDateFilter(filter)}
           </span>
-          {hasActiveFilters && (
+          {activeFilterCount > 0 && (
             <button
               type="button"
               onClick={onReset}
-              className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200 transition hover:bg-zinc-700"
+              className="inline-flex h-8.5 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 text-[13px] font-medium text-zinc-700 shadow-2xs transition hover:bg-zinc-100 active:scale-[0.98] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:shadow-none dark:hover:bg-zinc-700"
             >
-              <RotateCcw className="h-3 w-3" />
+              <RotateCcw className="h-3.5 w-3.5" />
               Reset
+              <span className="rounded bg-zinc-200/90 px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200">
+                {activeFilterCount}
+              </span>
             </button>
           )}
         </div>
@@ -196,35 +264,39 @@ export function FilterBar({
 
       {/* Dynamic Date Range Controls */}
       {mode === "within_days" && (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/70 px-3 py-2 text-xs">
-          <span className="text-zinc-400">Match sessions within last:</span>
-          <div className="flex flex-wrap gap-1">
+        <div className="animate-occ-slide-down flex flex-wrap items-center gap-2 rounded-lg border border-zinc-200 bg-zinc-50/90 px-3 py-2.5 text-[13px] dark:border-zinc-800/80 dark:bg-zinc-950/70">
+          <span className="text-zinc-600 dark:text-zinc-400">
+            Match sessions within last:
+          </span>
+          <div className="flex flex-wrap gap-1.5">
             {WITHIN_PRESETS.map((d) => (
               <button
                 key={d}
                 type="button"
-                onClick={() => update({ days: d })}
-                className={`rounded-md border px-2 py-0.5 font-mono transition ${
+                onClick={() => applyPresetDays(d)}
+                className={`rounded-md border px-2.5 py-1 font-mono text-xs font-medium tabular-nums transition active:scale-[0.97] ${
                   (filter.days ?? 7) === d
-                    ? "border-amber-500/60 bg-amber-500/15 text-amber-200"
-                    : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+                    ? "border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-500/60 dark:bg-amber-500/15 dark:text-amber-200"
+                    : "border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200"
                 }`}
               >
                 &lt; {d}d
               </button>
             ))}
           </div>
-          <label className="ml-2 inline-flex items-center gap-1.5 text-zinc-400">
-            Custom:
+          <label className="ml-2 inline-flex items-center gap-1.5 text-zinc-600 dark:text-zinc-400">
+            <span>Custom:</span>
             <input
-              type="number"
-              min={0}
-              max={3650}
-              value={filter.days ?? 7}
-              onChange={(e) =>
-                update({ days: Math.max(0, Number(e.target.value) || 0) })
-              }
-              className="w-16 rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 font-mono text-zinc-100 focus:border-amber-500 focus:outline-none"
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              aria-label="Custom days within"
+              value={daysInput}
+              onChange={(e) => handleDaysChange(e.target.value)}
+              onBlur={handleDaysBlur}
+              onKeyDown={handleDaysKeyDown}
+              placeholder={String(defaultDays)}
+              className="h-7 w-16 rounded-md border border-zinc-300 bg-white px-2 font-mono text-xs tabular-nums text-zinc-900 focus:border-amber-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
             />
             <span>days</span>
           </label>
@@ -232,35 +304,39 @@ export function FilterBar({
       )}
 
       {mode === "older_than_days" && (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/70 px-3 py-2 text-xs">
-          <span className="text-zinc-400">Match sessions older than:</span>
-          <div className="flex flex-wrap gap-1">
+        <div className="animate-occ-slide-down flex flex-wrap items-center gap-2 rounded-lg border border-zinc-200 bg-zinc-50/90 px-3 py-2.5 text-[13px] dark:border-zinc-800/80 dark:bg-zinc-950/70">
+          <span className="text-zinc-600 dark:text-zinc-400">
+            Match sessions older than:
+          </span>
+          <div className="flex flex-wrap gap-1.5">
             {OLDER_PRESETS.map((d) => (
               <button
                 key={d}
                 type="button"
-                onClick={() => update({ days: d })}
-                className={`rounded-md border px-2 py-0.5 font-mono transition ${
+                onClick={() => applyPresetDays(d)}
+                className={`rounded-md border px-2.5 py-1 font-mono text-xs font-medium tabular-nums transition active:scale-[0.97] ${
                   (filter.days ?? 30) === d
-                    ? "border-amber-500/60 bg-amber-500/15 text-amber-200"
-                    : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+                    ? "border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-500/60 dark:bg-amber-500/15 dark:text-amber-200"
+                    : "border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200"
                 }`}
               >
                 &gt; {d}d
               </button>
             ))}
           </div>
-          <label className="ml-2 inline-flex items-center gap-1.5 text-zinc-400">
-            Custom:
+          <label className="ml-2 inline-flex items-center gap-1.5 text-zinc-600 dark:text-zinc-400">
+            <span>Custom:</span>
             <input
-              type="number"
-              min={0}
-              max={3650}
-              value={filter.days ?? 30}
-              onChange={(e) =>
-                update({ days: Math.max(0, Number(e.target.value) || 0) })
-              }
-              className="w-16 rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 font-mono text-zinc-100 focus:border-amber-500 focus:outline-none"
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              aria-label="Custom days older than"
+              value={daysInput}
+              onChange={(e) => handleDaysChange(e.target.value)}
+              onBlur={handleDaysBlur}
+              onKeyDown={handleDaysKeyDown}
+              placeholder={String(defaultDays)}
+              className="h-7 w-16 rounded-md border border-zinc-300 bg-white px-2 font-mono text-xs tabular-nums text-zinc-900 focus:border-amber-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
             />
             <span>days</span>
           </label>
@@ -268,64 +344,70 @@ export function FilterBar({
       )}
 
       {mode === "between" && (
-        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-zinc-800/80 bg-zinc-950/70 px-3 py-2 text-xs">
-          <label className="inline-flex items-center gap-1.5 text-zinc-400">
+        <div className="animate-occ-slide-down flex flex-wrap items-center gap-3 rounded-lg border border-zinc-200 bg-zinc-50/90 px-3 py-2.5 text-[13px] dark:border-zinc-800/80 dark:bg-zinc-950/70">
+          <label className="inline-flex items-center gap-1.5 text-zinc-600 dark:text-zinc-400">
             <span>From</span>
             <input
               type="date"
               value={filter.dateFrom ?? ""}
               onChange={(e) => update({ dateFrom: e.target.value || null })}
-              className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 font-mono text-zinc-100 focus:border-amber-500 focus:outline-none"
+              className="h-8 rounded-md border border-zinc-300 bg-white px-2 font-mono text-xs text-zinc-900 focus:border-amber-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
             />
           </label>
-          <label className="inline-flex items-center gap-1.5 text-zinc-400">
+          <label className="inline-flex items-center gap-1.5 text-zinc-600 dark:text-zinc-400">
             <span>To (inclusive)</span>
             <input
               type="date"
               value={filter.dateTo ?? ""}
               onChange={(e) => update({ dateTo: e.target.value || null })}
-              className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 font-mono text-zinc-100 focus:border-amber-500 focus:outline-none"
+              className="h-8 rounded-md border border-zinc-300 bg-white px-2 font-mono text-xs text-zinc-900 focus:border-amber-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
             />
           </label>
 
-          <div className="flex flex-wrap items-center gap-1 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <span className="text-zinc-500">Quick:</span>
-            <button
-              type="button"
-              onClick={() => applyQuickRange("dec_1_15")}
-              className="rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-zinc-300 hover:border-zinc-700 hover:bg-zinc-800"
-            >
-              Dec 1 – Dec 15
-            </button>
-            <button
-              type="button"
-              onClick={() => applyQuickRange("this_month")}
-              className="rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-zinc-300 hover:border-zinc-700 hover:bg-zinc-800"
-            >
-              This month
-            </button>
-            <button
-              type="button"
-              onClick={() => applyQuickRange("last_month")}
-              className="rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-zinc-300 hover:border-zinc-700 hover:bg-zinc-800"
-            >
-              Last month
-            </button>
+            {(
+              [
+                ["this_month", "This month"],
+                ["last_month", "Last month"],
+                ["last_90d", "Last 90d"],
+                ["this_year", "This year"],
+              ] as const
+            ).map(([preset, label]) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => applyQuickRange(preset)}
+                className="rounded-md border border-zinc-200 bg-white px-2 py-1 text-zinc-700 transition hover:border-zinc-300 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-700 dark:hover:bg-zinc-800"
+              >
+                {label}
+              </button>
+            ))}
           </div>
         </div>
       )}
 
-      {/* Row 2: Search, Storage Sources, Project, Hierarchy, Size, Duplicates */}
+      {/* Row 2: Search, Storage Sources, Project, Hierarchy, Archive, Size, Duplicates */}
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-[220px] flex-1">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+        <div className="relative min-w-[230px] flex-1">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400 dark:text-zinc-500" />
           <input
             type="text"
             placeholder="Search title, session ID, slug, directory, model…"
             value={filter.search ?? ""}
             onChange={(e) => update({ search: e.target.value })}
-            className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-1.5 pl-8 pr-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
+            className="h-8.5 w-full rounded-lg border border-zinc-300 bg-white pl-8 pr-8 text-[13px] text-zinc-900 shadow-2xs placeholder:text-zinc-400 transition focus:border-amber-500/70 focus:ring-2 focus:ring-amber-500/15 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100 dark:shadow-none dark:placeholder:text-zinc-500 dark:focus:border-amber-400/60"
           />
+          {filter.search && (
+            <button
+              type="button"
+              onClick={() => update({ search: "" })}
+              aria-label="Clear search"
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
 
         {/* Source multi-select pills */}
@@ -334,19 +416,19 @@ export function FilterBar({
             const active = selectedSources.includes(src);
             const activeStyle =
               src === "json-v1"
-                ? "border-amber-500/60 bg-amber-500/15 text-amber-200"
+                ? "border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-500/60 dark:bg-amber-500/15 dark:text-amber-200"
                 : src === "sqlite-v1"
-                ? "border-sky-500/60 bg-sky-500/15 text-sky-200"
-                : "border-emerald-500/60 bg-emerald-500/15 text-emerald-200";
+                ? "border-sky-400 bg-sky-50 text-sky-800 dark:border-sky-500/60 dark:bg-sky-500/15 dark:text-sky-200"
+                : "border-emerald-400 bg-emerald-50 text-emerald-800 dark:border-emerald-500/60 dark:bg-emerald-500/15 dark:text-emerald-200";
             return (
               <button
                 key={src}
                 type="button"
                 onClick={() => toggleSource(src)}
-                className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                className={`h-8.5 rounded-lg border px-2.5 text-[13px] font-medium transition active:scale-[0.98] ${
                   active
                     ? activeStyle
-                    : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+                    : "border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-zinc-300 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200"
                 }`}
               >
                 {sourceLabel(src)}
@@ -356,71 +438,105 @@ export function FilterBar({
         </div>
 
         {/* Project filter */}
-        <select
-          aria-label="Filter by project"
-          value={filter.project ?? ""}
-          onChange={(e) => update({ project: e.target.value || null })}
-          className="max-w-[200px] rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-zinc-600 focus:outline-none"
-        >
-          <option value="" className="bg-zinc-900">
-            All projects ({projects.length})
-          </option>
-          {projects.map((p) => (
-            <option key={p} value={p} className="bg-zinc-900">
-              {p}
+        <div className="relative inline-flex items-center">
+          <select
+            aria-label="Filter by project"
+            value={filter.project ?? ""}
+            onChange={(e) => update({ project: e.target.value || null })}
+            className={`${selectClass} max-w-[195px]`}
+          >
+            <option value="" className={optionClass}>
+              All projects ({projects.length})
             </option>
-          ))}
-        </select>
+            {projects.map((p) => (
+              <option key={p} value={p} className={optionClass}>
+                {p}
+              </option>
+            ))}
+          </select>
+          <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
+        </div>
 
         {/* Role filter */}
-        <select
-          aria-label="Filter by hierarchy"
-          value={filter.roleFilter ?? "all"}
-          onChange={(e) =>
-            update({
-              roleFilter: e.target.value as "all" | "root" | "subagents",
-            })
-          }
-          className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-zinc-600 focus:outline-none"
-        >
-          <option value="all" className="bg-zinc-900">
-            Root + subagents
-          </option>
-          <option value="root" className="bg-zinc-900">
-            Root sessions only
-          </option>
-          <option value="subagents" className="bg-zinc-900">
-            Subagents only
-          </option>
-        </select>
+        <div className="relative inline-flex items-center">
+          <select
+            aria-label="Filter by hierarchy"
+            value={filter.roleFilter ?? "all"}
+            onChange={(e) =>
+              update({
+                roleFilter: e.target.value as "all" | "root" | "subagents",
+              })
+            }
+            className={selectClass}
+          >
+            <option value="all" className={optionClass}>
+              Root + subagents
+            </option>
+            <option value="root" className={optionClass}>
+              Root only
+            </option>
+            <option value="subagents" className={optionClass}>
+              Subagents only
+            </option>
+          </select>
+          <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
+        </div>
+
+        {/* Archive status filter */}
+        <div className="relative inline-flex items-center">
+          <select
+            aria-label="Filter by archive status"
+            value={filter.archivedFilter ?? "all"}
+            onChange={(e) =>
+              update({
+                archivedFilter: e.target.value as "all" | "active" | "archived",
+              })
+            }
+            className={selectClass}
+          >
+            <option value="all" className={optionClass}>
+              Active + archived
+            </option>
+            <option value="active" className={optionClass}>
+              Active only
+            </option>
+            <option value="archived" className={optionClass}>
+              Archived only
+            </option>
+          </select>
+          <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
+        </div>
 
         {/* Min size */}
-        <select
-          aria-label="Minimum size"
-          value={String(filter.minBytes ?? "")}
-          onChange={(e) =>
-            update({
-              minBytes: e.target.value ? Number(e.target.value) : null,
-            })
-          }
-          className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-zinc-600 focus:outline-none"
-        >
-          <option value="" className="bg-zinc-900">
-            Any size
-          </option>
-          <option value={String(100 * 1024)} className="bg-zinc-900">
-            &gt;= 100 KB
-          </option>
-          <option value={String(1024 * 1024)} className="bg-zinc-900">
-            &gt;= 1 MB
-          </option>
-          <option value={String(10 * 1024 * 1024)} className="bg-zinc-900">
-            &gt;= 10 MB
-          </option>
-          <option value={String(50 * 1024 * 1024)} className="bg-zinc-900">
-            &gt;= 50 MB
-          </option>
-        </select>
+        <div className="relative inline-flex items-center">
+          <select
+            aria-label="Minimum size"
+            value={String(filter.minBytes ?? "")}
+            onChange={(e) =>
+              update({
+                minBytes: e.target.value ? Number(e.target.value) : null,
+              })
+            }
+            className={selectClass}
+          >
+            <option value="" className={optionClass}>
+              Any size
+            </option>
+            <option value={String(100 * 1024)} className={optionClass}>
+              &gt;= 100 KB
+            </option>
+            <option value={String(1024 * 1024)} className={optionClass}>
+              &gt;= 1 MB
+            </option>
+            <option value={String(10 * 1024 * 1024)} className={optionClass}>
+              &gt;= 10 MB
+            </option>
+            <option value={String(50 * 1024 * 1024)} className={optionClass}>
+              &gt;= 50 MB
+            </option>
+          </select>
+          <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
+        </div>
 
         {/* Migrated 1.x duplicate toggle */}
         {migratedLegacyCount > 0 && (
@@ -429,14 +545,14 @@ export function FilterBar({
             onClick={() =>
               update({ onlyLegacyDuplicates: !filter.onlyLegacyDuplicates })
             }
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+            className={`inline-flex h-8.5 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium tabular-nums transition active:scale-[0.98] ${
               filter.onlyLegacyDuplicates
-                ? "border-violet-500/60 bg-violet-500/20 text-violet-200"
-                : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-violet-500/40 hover:text-violet-200"
+                ? "border-violet-400 bg-violet-50 text-violet-800 dark:border-violet-500/60 dark:bg-violet-500/20 dark:text-violet-200"
+                : "border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-violet-300 hover:text-violet-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-violet-500/40 dark:hover:text-violet-200"
             }`}
           >
-            <Copy className="h-3 w-3" />
-            Migrated 1.x dupes ({migratedLegacyCount})
+            <Copy className="h-3.5 w-3.5" />
+            Migrated dupes ({migratedLegacyCount.toLocaleString()})
           </button>
         )}
       </div>

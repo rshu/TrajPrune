@@ -14,17 +14,21 @@ import {
 } from "../shared/types.js";
 import {
   deleteJsonV1Sessions,
+  getJsonV1Summary,
+  hasJsonV1Session,
   peekJsonV1Session,
   scanJsonV1,
 } from "./adapters/json-v1.js";
 import {
   deleteSqliteV1Sessions,
+  getSqliteV1Summary,
   peekSqliteV1Session,
   scanSqliteV1,
 } from "./adapters/sqlite-v1.js";
 import {
   deleteSqliteV2Sessions,
   getOrphanedEventStats,
+  getSqliteV2Summary,
   peekSqliteV2Session,
   purgeOrphanedEvents,
   scanSqliteV2,
@@ -40,7 +44,7 @@ import {
   resolveDbPath,
   vacuumDatabase,
 } from "./safety.js";
-import { listTables, openSqlite } from "./sqlite-driver.js";
+import { getTableColumns, listTables, openSqlite } from "./sqlite-driver.js";
 
 function enrichRelationshipsAndDuplicates(sessions: SessionSummary[]): void {
   const byKey = new Map<string, SessionSummary>();
@@ -179,20 +183,74 @@ export async function peekSession(
   const parsed = parseSessionKey(key);
   if (!parsed) return null;
 
-  const scan = await scanWorkspace(dataDir);
-  const summary = scan.sessions.find((s) => s.key === key);
-  if (!summary) return null;
+  const resolvedDir = path.resolve(dataDir);
+  const dbPath = resolveDbPath(resolvedDir);
+  const dbExists = fs.existsSync(dbPath);
 
   if (parsed.source === "json-v1") {
-    return peekJsonV1Session(scan.overview.dataDir, summary);
+    const summary = getJsonV1Summary(resolvedDir, parsed.id);
+    if (!summary) return null;
+
+    if (dbExists) {
+      const db = await openSqlite(dbPath, { readonly: true });
+      try {
+        const tables = listTables(db);
+        const dupes: StorageSource[] = [];
+        if (
+          tables.has("session") &&
+          db.get(`SELECT 1 FROM session WHERE id = ?`, parsed.id)
+        ) {
+          dupes.push("sqlite-v1");
+        }
+        if (
+          tables.has("session_v2") &&
+          db.get(`SELECT 1 FROM session_v2 WHERE id = ?`, parsed.id)
+        ) {
+          dupes.push("sqlite-v2");
+        }
+        summary.duplicateInSources = dupes;
+        summary.isMigratedLegacy = dupes.includes("sqlite-v2");
+      } finally {
+        db.close();
+      }
+    }
+
+    return peekJsonV1Session(resolvedDir, summary);
   }
 
-  const dbPath = resolveDbPath(scan.overview.dataDir);
-  if (!fs.existsSync(dbPath)) return null;
+  if (!dbExists) return null;
 
   const db = await openSqlite(dbPath, { readonly: true });
   try {
     const tables = listTables(db);
+    const summary =
+      parsed.source === "sqlite-v1"
+        ? getSqliteV1Summary(db, tables, parsed.id)
+        : getSqliteV2Summary(db, tables, parsed.id);
+    if (!summary) return null;
+
+    const dupes: StorageSource[] = [];
+    if (hasJsonV1Session(resolvedDir, parsed.id)) {
+      dupes.push("json-v1");
+    }
+    if (
+      parsed.source !== "sqlite-v1" &&
+      tables.has("session") &&
+      db.get(`SELECT 1 FROM session WHERE id = ?`, parsed.id)
+    ) {
+      dupes.push("sqlite-v1");
+    }
+    if (
+      parsed.source !== "sqlite-v2" &&
+      tables.has("session_v2") &&
+      db.get(`SELECT 1 FROM session_v2 WHERE id = ?`, parsed.id)
+    ) {
+      dupes.push("sqlite-v2");
+    }
+    summary.duplicateInSources = dupes;
+    summary.isMigratedLegacy =
+      summary.source !== "sqlite-v2" && dupes.includes("sqlite-v2");
+
     if (parsed.source === "sqlite-v1") {
       return peekSqliteV1Session(db, dbPath, tables, summary);
     }
@@ -202,25 +260,87 @@ export async function peekSession(
   }
 }
 
-function expandWithDescendants(
-  initialKeys: string[],
-  sessions: SessionSummary[]
-): string[] {
-  const byKey = new Map(sessions.map((s) => [s.key, s]));
-  const result = new Set<string>();
-  const queue = [...initialKeys];
+async function expandWithDescendantsFast(
+  resolvedDir: string,
+  dbPath: string,
+  initialKeys: string[]
+): Promise<string[]> {
+  const result = new Set<string>(initialKeys);
+  const bySource: Record<StorageSource, string[]> = {
+    "json-v1": [],
+    "sqlite-v1": [],
+    "sqlite-v2": [],
+  };
 
-  while (queue.length > 0) {
-    const key = queue.pop()!;
-    if (result.has(key)) continue;
-    result.add(key);
-    const node = byKey.get(key);
-    if (node) {
-      for (const childKey of node.childKeys) {
-        if (!result.has(childKey)) queue.push(childKey);
+  for (const key of initialKeys) {
+    const parsed = parseSessionKey(key);
+    if (parsed) bySource[parsed.source].push(parsed.id);
+  }
+
+  // Expand SQLite descendants via indexed parent_id queries (no full table scan)
+  if (
+    (bySource["sqlite-v1"].length > 0 || bySource["sqlite-v2"].length > 0) &&
+    fs.existsSync(dbPath)
+  ) {
+    const db = await openSqlite(dbPath, { readonly: true });
+    try {
+      const tables = listTables(db);
+      const expandTable = (
+        source: "sqlite-v1" | "sqlite-v2",
+        table: "session" | "session_v2",
+        seedIds: string[]
+      ) => {
+        if (seedIds.length === 0 || !tables.has(table)) return;
+        const cols = getTableColumns(db, table);
+        if (!cols.has("parent_id")) return;
+        const visited = new Set<string>(seedIds);
+        const queue = [...seedIds];
+        while (queue.length > 0) {
+          const batch = queue.splice(0, 400);
+          const ph = batch.map(() => "?").join(", ");
+          const children = db.all<{ id: string }>(
+            `SELECT id FROM ${table} WHERE parent_id IN (${ph})`,
+            ...batch
+          );
+          for (const c of children) {
+            if (!visited.has(c.id)) {
+              visited.add(c.id);
+              result.add(`${source}:${c.id}`);
+              queue.push(c.id);
+            }
+          }
+        }
+      };
+      expandTable("sqlite-v1", "session", bySource["sqlite-v1"]);
+      expandTable("sqlite-v2", "session_v2", bySource["sqlite-v2"]);
+    } finally {
+      db.close();
+    }
+  }
+
+  // Expand JSON v1 descendants only if json-v1 keys were selected
+  if (bySource["json-v1"].length > 0) {
+    const jsonScan = scanJsonV1(resolvedDir);
+    const childrenByParent = new Map<string, string[]>();
+    for (const s of jsonScan.sessions) {
+      if (s.parentKey) {
+        const list = childrenByParent.get(s.parentKey) ?? [];
+        list.push(s.key);
+        childrenByParent.set(s.parentKey, list);
+      }
+    }
+    const queue = bySource["json-v1"].map((id) => `json-v1:${id}`);
+    while (queue.length > 0) {
+      const cur = queue.pop()!;
+      for (const ck of childrenByParent.get(cur) ?? []) {
+        if (!result.has(ck)) {
+          result.add(ck);
+          queue.push(ck);
+        }
       }
     }
   }
+
   return Array.from(result);
 }
 
@@ -239,9 +359,8 @@ export async function deleteSessions(
     );
   }
 
-  const scan = await scanWorkspace(resolvedDir);
   const keysToDelete = req.includeChildren
-    ? expandWithDescendants(req.keys, scan.sessions)
+    ? await expandWithDescendantsFast(resolvedDir, dbPath, req.keys)
     : Array.from(new Set(req.keys));
 
   const bySource: Record<StorageSource, string[]> = {

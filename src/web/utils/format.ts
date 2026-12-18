@@ -72,11 +72,11 @@ export function sourceLabel(source: StorageSource): string {
 export function sourceBadgeClasses(source: StorageSource): string {
   switch (source) {
     case "json-v1":
-      return "bg-amber-500/15 text-amber-300 border-amber-500/30";
+      return "bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30";
     case "sqlite-v1":
-      return "bg-sky-500/15 text-sky-300 border-sky-500/30";
+      return "bg-sky-50 text-sky-800 border-sky-300 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/30";
     case "sqlite-v2":
-      return "bg-emerald-500/15 text-emerald-300 border-emerald-500/30";
+      return "bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30";
   }
 }
 

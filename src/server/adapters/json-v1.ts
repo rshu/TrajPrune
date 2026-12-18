@@ -142,6 +142,155 @@ function findSessionFile(storageDir: string, sessionId: string): string | null {
   return null;
 }
 
+export function hasJsonV1Session(dataDir: string, sessionId: string): boolean {
+  const storageDir = path.join(dataDir, "storage");
+  return findSessionFile(storageDir, sessionId) !== null;
+}
+
+export function getJsonV1Summary(
+  dataDir: string,
+  sessionId: string
+): SessionSummary | null {
+  const storageDir = path.join(dataDir, "storage");
+  const sessionFile = findSessionFile(storageDir, sessionId);
+  if (!sessionFile) return null;
+  const st = safeStat(sessionFile);
+  if (!st) return null;
+
+  const sessionRoot = path.join(storageDir, "session");
+  const parentDir = path.dirname(sessionFile);
+  const projectDirName =
+    parentDir !== sessionRoot ? path.basename(parentDir) : null;
+  const projectMap = loadProjectMap(storageDir);
+
+  return buildJsonSummary(
+    storageDir,
+    {
+      id: sessionId,
+      projectId: projectDirName,
+      filePath: sessionFile,
+      fileSize: st.size,
+      mtimeMs: st.mtimeMs,
+      birthtimeMs: st.birthtimeMs || st.mtimeMs,
+    },
+    projectMap
+  );
+}
+
+function buildJsonSummary(
+  storageDir: string,
+  item: DiscoveredJsonSession,
+  projectMap: Map<string, string>
+): SessionSummary {
+  const raw = readJsonFile<Record<string, unknown>>(item.filePath) ?? {};
+  const id = typeof raw.id === "string" && raw.id ? raw.id : item.id;
+  const projectId =
+    (typeof raw.projectID === "string" && raw.projectID) ||
+    (typeof raw.projectId === "string" && raw.projectId) ||
+    (typeof raw.project_id === "string" && raw.project_id) ||
+    item.projectId;
+  const parentId =
+    (typeof raw.parentID === "string" && raw.parentID) ||
+    (typeof raw.parentId === "string" && raw.parentId) ||
+    (typeof raw.parent_id === "string" && raw.parent_id) ||
+    null;
+  const directory =
+    (typeof raw.directory === "string" && raw.directory) ||
+    (typeof raw.path === "string" && raw.path) ||
+    (projectId ? projectMap.get(projectId) ?? null : null);
+  const title =
+    (typeof raw.title === "string" && raw.title.trim()) ||
+    (typeof raw.slug === "string" && raw.slug.trim()) ||
+    id;
+  const slug = typeof raw.slug === "string" ? raw.slug : null;
+  const version = typeof raw.version === "string" ? raw.version : null;
+
+  const timeObj =
+    raw.time && typeof raw.time === "object"
+      ? (raw.time as Record<string, unknown>)
+      : null;
+  const timeCreated = normalizeEpochMs(
+    timeObj?.created ?? raw.timeCreated ?? raw.time_created ?? raw.createdAt,
+    Math.round(item.birthtimeMs)
+  );
+  const timeUpdated = normalizeEpochMs(
+    timeObj?.updated ?? raw.timeUpdated ?? raw.time_updated ?? raw.updatedAt,
+    Math.max(timeCreated, Math.round(item.mtimeMs))
+  );
+  const rawArchived =
+    timeObj?.archived ?? raw.timeArchived ?? raw.time_archived ?? null;
+  const timeArchived =
+    rawArchived !== null && rawArchived !== undefined
+      ? normalizeEpochMs(rawArchived, 0) || null
+      : null;
+
+  // Message & part size aggregation via fast directory stat
+  const msgDir = path.join(storageDir, "message", id);
+  const msgInfo = dirByteSummary(msgDir);
+
+  let partCount = 0;
+  let partBytes = 0;
+  const countedPartDirs = new Set<string>();
+  for (const msgId of msgInfo.jsonStems) {
+    const partDir = path.join(storageDir, "part", msgId);
+    if (countedPartDirs.has(partDir)) continue;
+    countedPartDirs.add(partDir);
+    const pInfo = dirByteSummary(partDir);
+    partCount += pInfo.fileCount;
+    partBytes += pInfo.bytes;
+  }
+  // Also check session-keyed part dir fallback
+  const sessionPartDir = path.join(storageDir, "part", id);
+  if (!countedPartDirs.has(sessionPartDir)) {
+    const spInfo = dirByteSummary(sessionPartDir);
+    partCount += spInfo.fileCount;
+    partBytes += spInfo.bytes;
+  }
+
+  const diffPath = path.join(storageDir, "session_diff", `${id}.json`);
+  const diffStat = safeStat(diffPath);
+  const diffBytes = diffStat ? diffStat.size : 0;
+
+  const totalBytes = item.fileSize + msgInfo.bytes + partBytes + diffBytes;
+
+  return {
+    key: makeSessionKey("json-v1", id),
+    id,
+    source: "json-v1",
+    title,
+    slug,
+    projectId,
+    directory,
+    parentId,
+    parentKey: parentId ? makeSessionKey("json-v1", parentId) : null,
+    childKeys: [],
+    isSubagent: parentId !== null,
+    version,
+    model: extractModelLabel(raw.model),
+    timeCreated,
+    timeUpdated,
+    timeArchived,
+    messageCount: msgInfo.fileCount,
+    partCount,
+    eventCount: 0,
+    hasDiff: diffStat !== null,
+    bytes: {
+      session: item.fileSize,
+      messages: msgInfo.bytes,
+      parts: partBytes,
+      events: 0,
+      diffs: diffBytes,
+      total: totalBytes,
+    },
+    cost: typeof raw.cost === "number" ? raw.cost : null,
+    tokensInput: null,
+    tokensOutput: null,
+    tokensReasoning: null,
+    duplicateInSources: [],
+    isMigratedLegacy: false,
+  };
+}
+
 export function scanJsonV1(dataDir: string): {
   available: boolean;
   sessions: SessionSummary[];
@@ -154,117 +303,9 @@ export function scanJsonV1(dataDir: string): {
 
   const projectMap = loadProjectMap(storageDir);
   const discovered = discoverSessionFiles(storageDir);
-  const sessions: SessionSummary[] = [];
-
-  for (const item of discovered) {
-    const raw = readJsonFile<Record<string, unknown>>(item.filePath) ?? {};
-    const id = typeof raw.id === "string" && raw.id ? raw.id : item.id;
-    const projectId =
-      (typeof raw.projectID === "string" && raw.projectID) ||
-      (typeof raw.projectId === "string" && raw.projectId) ||
-      (typeof raw.project_id === "string" && raw.project_id) ||
-      item.projectId;
-    const parentId =
-      (typeof raw.parentID === "string" && raw.parentID) ||
-      (typeof raw.parentId === "string" && raw.parentId) ||
-      (typeof raw.parent_id === "string" && raw.parent_id) ||
-      null;
-    const directory =
-      (typeof raw.directory === "string" && raw.directory) ||
-      (typeof raw.path === "string" && raw.path) ||
-      (projectId ? projectMap.get(projectId) ?? null : null);
-    const title =
-      (typeof raw.title === "string" && raw.title.trim()) ||
-      (typeof raw.slug === "string" && raw.slug.trim()) ||
-      id;
-    const slug = typeof raw.slug === "string" ? raw.slug : null;
-    const version = typeof raw.version === "string" ? raw.version : null;
-
-    const timeObj =
-      raw.time && typeof raw.time === "object"
-        ? (raw.time as Record<string, unknown>)
-        : null;
-    const timeCreated = normalizeEpochMs(
-      timeObj?.created ?? raw.timeCreated ?? raw.time_created ?? raw.createdAt,
-      Math.round(item.birthtimeMs)
-    );
-    const timeUpdated = normalizeEpochMs(
-      timeObj?.updated ?? raw.timeUpdated ?? raw.time_updated ?? raw.updatedAt,
-      Math.max(timeCreated, Math.round(item.mtimeMs))
-    );
-    const rawArchived =
-      timeObj?.archived ?? raw.timeArchived ?? raw.time_archived ?? null;
-    const timeArchived =
-      rawArchived !== null && rawArchived !== undefined
-        ? normalizeEpochMs(rawArchived, 0) || null
-        : null;
-
-    // Message & part size aggregation via fast directory stat
-    const msgDir = path.join(storageDir, "message", id);
-    const msgInfo = dirByteSummary(msgDir);
-
-    let partCount = 0;
-    let partBytes = 0;
-    const countedPartDirs = new Set<string>();
-    for (const msgId of msgInfo.jsonStems) {
-      const partDir = path.join(storageDir, "part", msgId);
-      if (countedPartDirs.has(partDir)) continue;
-      countedPartDirs.add(partDir);
-      const pInfo = dirByteSummary(partDir);
-      partCount += pInfo.fileCount;
-      partBytes += pInfo.bytes;
-    }
-    // Also check session-keyed part dir fallback
-    const sessionPartDir = path.join(storageDir, "part", id);
-    if (!countedPartDirs.has(sessionPartDir)) {
-      const spInfo = dirByteSummary(sessionPartDir);
-      partCount += spInfo.fileCount;
-      partBytes += spInfo.bytes;
-    }
-
-    const diffPath = path.join(storageDir, "session_diff", `${id}.json`);
-    const diffStat = safeStat(diffPath);
-    const diffBytes = diffStat ? diffStat.size : 0;
-
-    const totalBytes = item.fileSize + msgInfo.bytes + partBytes + diffBytes;
-
-    sessions.push({
-      key: makeSessionKey("json-v1", id),
-      id,
-      source: "json-v1",
-      title,
-      slug,
-      projectId,
-      directory,
-      parentId,
-      parentKey: parentId ? makeSessionKey("json-v1", parentId) : null,
-      childKeys: [],
-      isSubagent: parentId !== null,
-      version,
-      model: extractModelLabel(raw.model),
-      timeCreated,
-      timeUpdated,
-      timeArchived,
-      messageCount: msgInfo.fileCount,
-      partCount,
-      eventCount: 0,
-      hasDiff: diffStat !== null,
-      bytes: {
-        session: item.fileSize,
-        messages: msgInfo.bytes,
-        parts: partBytes,
-        events: 0,
-        diffs: diffBytes,
-        total: totalBytes,
-      },
-      cost: typeof raw.cost === "number" ? raw.cost : null,
-      tokensInput: null,
-      tokensOutput: null,
-      tokensReasoning: null,
-      duplicateInSources: [],
-      isMigratedLegacy: false,
-    });
-  }
+  const sessions: SessionSummary[] = discovered.map((item) =>
+    buildJsonSummary(storageDir, item, projectMap)
+  );
 
   return { available: true, sessions };
 }
