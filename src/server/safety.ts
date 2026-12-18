@@ -1,0 +1,274 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { BackupEntry, RunningProcessInfo } from "../shared/types.js";
+import { openSqlite } from "./sqlite-driver.js";
+
+export const BACKUPS_DIR_NAME = ".opencode-cleaner-backups";
+
+export function resolveDefaultDataDir(): string {
+  if (process.platform === "win32") {
+    const localAppData =
+      process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    return path.join(localAppData, "opencode");
+  }
+  const xdg = process.env.XDG_DATA_HOME;
+  if (xdg && xdg.trim().length > 0) {
+    return path.join(xdg.trim(), "opencode");
+  }
+  return path.join(os.homedir(), ".local", "share", "opencode");
+}
+
+export function resolveDbPath(dataDir: string): string {
+  const defaultDir = path.resolve(resolveDefaultDataDir());
+  const targetDir = path.resolve(dataDir);
+  if (
+    targetDir === defaultDir &&
+    process.env.OPENCODE_DB &&
+    process.env.OPENCODE_DB.trim().length > 0
+  ) {
+    return path.resolve(process.env.OPENCODE_DB.trim());
+  }
+  return path.join(targetDir, "opencode.db");
+}
+
+export function expandUserPath(input: string): string {
+  const trimmed = input.trim();
+  if (trimmed === "~") return os.homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return path.join(os.homedir(), trimmed.slice(2));
+  }
+  return path.resolve(trimmed);
+}
+
+export function getDirectoryBytes(dirPath: string): number {
+  if (!fs.existsSync(dirPath)) return 0;
+  let total = 0;
+  const stack = [dirPath];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(cur, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(cur, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isFile()) {
+        try {
+          total += fs.statSync(full).size;
+        } catch {
+          // skip unreadable file
+        }
+      }
+    }
+  }
+  return total;
+}
+
+export function getFileSizeSafe(filePath: string): number {
+  try {
+    return fs.statSync(filePath).size;
+  } catch {
+    return 0;
+  }
+}
+
+export async function getDbFileStats(dbPath: string): Promise<{
+  exists: boolean;
+  fileBytes: number;
+  walBytes: number;
+  freelistBytes: number;
+}> {
+  if (!fs.existsSync(dbPath)) {
+    return { exists: false, fileBytes: 0, walBytes: 0, freelistBytes: 0 };
+  }
+  const fileBytes = getFileSizeSafe(dbPath);
+  const walBytes =
+    getFileSizeSafe(`${dbPath}-wal`) + getFileSizeSafe(`${dbPath}-shm`);
+
+  let freelistBytes = 0;
+  try {
+    const db = await openSqlite(dbPath, { readonly: true });
+    try {
+      const ps = db.get<{ page_size: number }>("PRAGMA page_size;");
+      const fl = db.get<{ freelist_count: number }>("PRAGMA freelist_count;");
+      freelistBytes =
+        Number(ps?.page_size ?? 0) * Number(fl?.freelist_count ?? 0);
+    } finally {
+      db.close();
+    }
+  } catch {
+    freelistBytes = 0;
+  }
+
+  return { exists: true, fileBytes, walBytes, freelistBytes };
+}
+
+export function detectRunningOpencode(): RunningProcessInfo[] {
+  if (process.platform === "win32") {
+    return [];
+  }
+  try {
+    const out = execFileSync("ps", ["-eo", "pid=,args="], {
+      encoding: "utf8",
+      timeout: 2000,
+    });
+    const ownPid = process.pid;
+    const parentPid = process.ppid;
+    const matches: RunningProcessInfo[] = [];
+
+    for (const rawLine of out.split("\n")) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const spaceIdx = line.indexOf(" ");
+      if (spaceIdx <= 0) continue;
+      const pid = Number(line.slice(0, spaceIdx));
+      const cmd = line.slice(spaceIdx + 1).trim();
+      if (!Number.isFinite(pid) || pid === ownPid || pid === parentPid) continue;
+
+      const lower = cmd.toLowerCase();
+      // Exclude our own tool, editors/shells merely referencing directories, etc.
+      if (lower.includes("opencode-cleaner")) continue;
+      if (lower.includes("vitest") || lower.includes("esbuild")) continue;
+
+      // Match actual opencode binary or desktop app invocation
+      const firstToken = cmd.split(/\s+/)[0] ?? "";
+      const base = path.basename(firstToken).toLowerCase();
+      const isOpencodeBinary =
+        base === "opencode" ||
+        base === "opencode-cli" ||
+        base === "opencode.exe" ||
+        lower.includes("/opencode.app/") ||
+        /(^|\s)(\S*\/)?opencode(\s|$)/.test(cmd);
+
+      if (isOpencodeBinary) {
+        matches.push({ pid, command: cmd.slice(0, 180) });
+      }
+    }
+    return matches;
+  } catch {
+    return [];
+  }
+}
+
+export function createBackupDir(dataDir: string, label = "cleanup"): string {
+  const stamp = new Date()
+    .toISOString()
+    .replace(/[:.]/g, "-")
+    .replace("T", "_")
+    .slice(0, 19);
+  const backupsRoot = path.join(dataDir, BACKUPS_DIR_NAME);
+  let dir = path.join(backupsRoot, `${stamp}_${label}`);
+  let suffix = 1;
+  while (fs.existsSync(dir)) {
+    dir = path.join(backupsRoot, `${stamp}_${label}_${suffix++}`);
+  }
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+export async function backupSqliteDb(
+  dbPath: string,
+  backupDir: string
+): Promise<string | null> {
+  if (!fs.existsSync(dbPath)) return null;
+  const dest = path.join(backupDir, "opencode.db");
+
+  // Prefer VACUUM INTO so WAL contents are folded cleanly into a single self-contained snapshot
+  try {
+    const db = await openSqlite(dbPath, { readonly: true });
+    try {
+      const escaped = dest.replace(/'/g, "''");
+      db.exec(`VACUUM INTO '${escaped}';`);
+      return dest;
+    } finally {
+      db.close();
+    }
+  } catch {
+    // Fallback: direct file copy (+ WAL/SHM if present)
+    fs.copyFileSync(dbPath, dest);
+    if (fs.existsSync(`${dbPath}-wal`)) {
+      fs.copyFileSync(`${dbPath}-wal`, `${dest}-wal`);
+    }
+    if (fs.existsSync(`${dbPath}-shm`)) {
+      fs.copyFileSync(`${dbPath}-shm`, `${dest}-shm`);
+    }
+    return dest;
+  }
+}
+
+export function listBackups(dataDir: string): BackupEntry[] {
+  const backupsRoot = path.join(dataDir, BACKUPS_DIR_NAME);
+  if (!fs.existsSync(backupsRoot)) return [];
+
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(backupsRoot, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const out: BackupEntry[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const full = path.join(backupsRoot, entry.name);
+    let createdAt = 0;
+    try {
+      const st = fs.statSync(full);
+      createdAt = Math.round(st.birthtimeMs || st.mtimeMs);
+    } catch {
+      createdAt = 0;
+    }
+    out.push({
+      name: entry.name,
+      path: full,
+      createdAt,
+      bytes: getDirectoryBytes(full),
+    });
+  }
+
+  return out.sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export async function vacuumDatabase(dbPath: string): Promise<{
+  bytesBefore: number;
+  bytesAfter: number;
+}> {
+  const before =
+    getFileSizeSafe(dbPath) +
+    getFileSizeSafe(`${dbPath}-wal`) +
+    getFileSizeSafe(`${dbPath}-shm`);
+
+  if (!fs.existsSync(dbPath)) {
+    return { bytesBefore: before, bytesAfter: before };
+  }
+
+  const db = await openSqlite(dbPath, { readonly: false });
+  try {
+    try {
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    } catch {
+      // ignore if not in WAL mode
+    }
+    db.exec("VACUUM;");
+    try {
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    } catch {
+      // ignore
+    }
+  } finally {
+    db.close();
+  }
+
+  const after =
+    getFileSizeSafe(dbPath) +
+    getFileSizeSafe(`${dbPath}-wal`) +
+    getFileSizeSafe(`${dbPath}-shm`);
+
+  return { bytesBefore: before, bytesAfter: after };
+}

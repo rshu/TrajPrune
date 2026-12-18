@@ -1,0 +1,50 @@
+{
+  "name": "opencode-cleaner",
+  "version": "0.1.0",
+  "description": "Local Web UI and CLI to inspect, filter, and safely clean up OpenCode 1.x (JSON & SQLite v1) and 2.x (SQLite v2) sessions.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rshu/opencode-cleaner.git"
+  },
+  "bin": {
+    "opencode-cleaner": "./dist/server/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "dev:server": "bun --watch src/server/cli.ts --no-open --port 4317",
+    "dev:web": "vite",
+    "demo": "bun src/server/cli.ts --demo",
+    "build:web": "vite build",
+    "build:server": "esbuild src/server/cli.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/server/cli.js --external:bun:sqlite --external:node:sqlite --banner:js=\"#!/usr/bin/env node\"",
+    "build": "vite build && esbuild src/server/cli.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/server/cli.js --external:bun:sqlite --external:node:sqlite --banner:js=\"#!/usr/bin/env node\"",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "test": "vitest run",
+    "start": "node dist/server/cli.js"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.7",
+    "@types/node": "^22.15.21",
+    "@types/react": "^19.1.5",
+    "@types/react-dom": "^19.1.5",
+    "@vitejs/plugin-react": "^4.5.0",
+    "esbuild": "^0.25.4",
+    "tailwindcss": "^4.1.7",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
+  }
+}
