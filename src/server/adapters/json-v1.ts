@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  isSafeSessionId,
   makeSessionKey,
   type PeekMessage,
   type PeekPart,
@@ -128,6 +129,7 @@ function discoverSessionFiles(storageDir: string): DiscoveredJsonSession[] {
 }
 
 function findSessionFile(storageDir: string, sessionId: string): string | null {
+  if (!isSafeSessionId(sessionId)) return null;
   const sessionRoot = path.join(storageDir, "session");
   if (!fs.existsSync(sessionRoot)) return null;
 
@@ -256,6 +258,7 @@ function buildJsonSummary(
   return {
     key: makeSessionKey("json-v1", id),
     id,
+    agent: "opencode",
     source: "json-v1",
     title,
     slug,
@@ -461,6 +464,7 @@ export function deleteJsonV1Sessions(
   let bytesFreed = 0;
 
   for (const id of sessionIds) {
+    if (!isSafeSessionId(id)) continue;
     const sessionFile = findSessionFile(storageDir, id);
     const msgDir = path.join(storageDir, "message", id);
     const diffFile = path.join(storageDir, "session_diff", `${id}.json`);

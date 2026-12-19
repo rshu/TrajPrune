@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Bot,
@@ -12,6 +12,7 @@ import {
   FileDiff,
   FolderOpen,
   GitBranch,
+  HardDrive,
   Loader2,
   MessageSquare,
   Search,
@@ -34,6 +35,8 @@ interface Props {
   loading: boolean;
   error: string | null;
   dataDir: string;
+  claudeDir: string;
+  codexDir: string;
   selected: boolean;
   onToggleSelect: () => void;
   onPeekKey: (key: string) => void;
@@ -154,6 +157,8 @@ export function SessionPeekDrawer({
   loading,
   error,
   dataDir,
+  claudeDir,
+  codexDir,
   selected,
   onToggleSelect,
   onPeekKey,
@@ -164,9 +169,17 @@ export function SessionPeekDrawer({
   const [showTools, setShowTools] = useState(true);
   const [showReasoning, setShowReasoning] = useState(true);
   const [copiedId, setCopiedId] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setCopiedId(false);
+    setSearch("");
+    if (bodyRef.current) {
+      bodyRef.current.scrollTop = 0;
+    }
+    if (detail?.summary.agent === "claude-code" && tab === "diffs") {
+      setTab("transcript");
+    }
   }, [detail?.summary.key]);
 
   const handleCopyId = async (id: string) => {
@@ -220,6 +233,12 @@ export function SessionPeekDrawer({
                 >
                   {sourceLabel(s.source)}
                 </span>
+                {s.isActive && (
+                  <span className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                    Live
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={() => handleCopyId(s.id)}
@@ -265,7 +284,11 @@ export function SessionPeekDrawer({
                 {selected ? "Marked" : "Select"}
               </button>
               <a
-                href={getExportUrl(s.key, dataDir)}
+                href={getExportUrl(s.key, {
+                  opencodeDir: dataDir,
+                  claudeDir,
+                  codexDir,
+                })}
                 download
                 title="Export full session JSON before deleting"
                 aria-label="Export session JSON"
@@ -327,6 +350,14 @@ export function SessionPeekDrawer({
                   </span>
                 </div>
               )}
+              {s.gitBranch && (
+                <div className="truncate text-zinc-500" title={s.gitBranch}>
+                  Branch:{" "}
+                  <span className="font-mono text-zinc-800 dark:text-zinc-300">
+                    {s.gitBranch}
+                  </span>
+                </div>
+              )}
               {s.model && (
                 <div className="truncate text-zinc-500" title={s.model}>
                   Model:{" "}
@@ -382,12 +413,59 @@ export function SessionPeekDrawer({
                 </span>
               </div>
               <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
-                {[
-                  { val: s.bytes.messages, cls: "bg-sky-500 dark:bg-sky-400" },
-                  { val: s.bytes.parts, cls: "bg-emerald-500 dark:bg-emerald-400" },
-                  { val: s.bytes.events, cls: "bg-amber-500 dark:bg-amber-400" },
-                  { val: s.bytes.diffs, cls: "bg-violet-500 dark:bg-violet-400" },
-                ].map((seg, idx) => {
+                {(s.agent === "claude-code"
+                  ? [
+                      {
+                        val: s.bytes.messages,
+                        cls: "bg-sky-500 dark:bg-sky-400",
+                      },
+                      {
+                        val: s.bytes.subagents ?? 0,
+                        cls: "bg-orange-500 dark:bg-orange-400",
+                      },
+                      {
+                        val: s.bytes.toolResults ?? 0,
+                        cls: "bg-amber-500 dark:bg-amber-400",
+                      },
+                      {
+                        val: s.bytes.workflows ?? 0,
+                        cls: "bg-violet-500 dark:bg-violet-400",
+                      },
+                      {
+                        val: s.bytes.fileHistory ?? 0,
+                        cls: "bg-emerald-500 dark:bg-emerald-400",
+                      },
+                    ]
+                  : s.agent === "codex"
+                  ? [
+                      {
+                        val: s.bytes.messages,
+                        cls: "bg-sky-500 dark:bg-sky-400",
+                      },
+                      {
+                        val: s.bytes.visualizations ?? 0,
+                        cls: "bg-indigo-500 dark:bg-indigo-400",
+                      },
+                    ]
+                  : [
+                      {
+                        val: s.bytes.messages,
+                        cls: "bg-sky-500 dark:bg-sky-400",
+                      },
+                      {
+                        val: s.bytes.parts,
+                        cls: "bg-emerald-500 dark:bg-emerald-400",
+                      },
+                      {
+                        val: s.bytes.events,
+                        cls: "bg-amber-500 dark:bg-amber-400",
+                      },
+                      {
+                        val: s.bytes.diffs,
+                        cls: "bg-violet-500 dark:bg-violet-400",
+                      },
+                    ]
+                ).map((seg, idx) => {
                   const pct =
                     s.bytes.total > 0 ? (seg.val / s.bytes.total) * 100 : 0;
                   if (pct <= 0) return null;
@@ -401,25 +479,74 @@ export function SessionPeekDrawer({
                 })}
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums text-zinc-500">
-                <span className="inline-flex items-center gap-1">
-                  <span className="h-2 w-2 rounded-full bg-sky-500 dark:bg-sky-400" />
-                  Msgs {formatBytes(s.bytes.messages)}
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="h-2 w-2 rounded-full bg-emerald-500 dark:bg-emerald-400" />
-                  Parts {formatBytes(s.bytes.parts)}
-                </span>
-                {s.bytes.events > 0 && (
-                  <span className="inline-flex items-center gap-1">
-                    <span className="h-2 w-2 rounded-full bg-amber-500 dark:bg-amber-400" />
-                    Events {formatBytes(s.bytes.events)}
-                  </span>
-                )}
-                {s.bytes.diffs > 0 && (
-                  <span className="inline-flex items-center gap-1">
-                    <span className="h-2 w-2 rounded-full bg-violet-500 dark:bg-violet-400" />
-                    Diffs {formatBytes(s.bytes.diffs)}
-                  </span>
+                {s.agent === "claude-code" ? (
+                  <>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-2 w-2 rounded-full bg-sky-500 dark:bg-sky-400" />
+                      Transcript {formatBytes(s.bytes.messages)}
+                    </span>
+                    {(s.bytes.subagents ?? 0) > 0 && (
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-orange-500 dark:bg-orange-400" />
+                        Subagents {formatBytes(s.bytes.subagents!)}
+                      </span>
+                    )}
+                    {(s.bytes.toolResults ?? 0) > 0 && (
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-amber-500 dark:bg-amber-400" />
+                        Tool results {formatBytes(s.bytes.toolResults!)}
+                      </span>
+                    )}
+                    {(s.bytes.workflows ?? 0) > 0 && (
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-violet-500 dark:bg-violet-400" />
+                        Workflows {formatBytes(s.bytes.workflows!)}
+                      </span>
+                    )}
+                    {(s.bytes.fileHistory ?? 0) > 0 && (
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-emerald-500 dark:bg-emerald-400" />
+                        File history {formatBytes(s.bytes.fileHistory!)}
+                      </span>
+                    )}
+                  </>
+                ) : s.agent === "codex" ? (
+                  <>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-2 w-2 rounded-full bg-sky-500 dark:bg-sky-400" />
+                      Rollout {formatBytes(s.bytes.messages)}
+                    </span>
+                    {(s.bytes.visualizations ?? 0) > 0 && (
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-indigo-500 dark:bg-indigo-400" />
+                        Visualizations &amp; images{" "}
+                        {formatBytes(s.bytes.visualizations!)}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-2 w-2 rounded-full bg-sky-500 dark:bg-sky-400" />
+                      Msgs {formatBytes(s.bytes.messages)}
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-2 w-2 rounded-full bg-emerald-500 dark:bg-emerald-400" />
+                      Parts {formatBytes(s.bytes.parts)}
+                    </span>
+                    {s.bytes.events > 0 && (
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-amber-500 dark:bg-amber-400" />
+                        Events {formatBytes(s.bytes.events)}
+                      </span>
+                    )}
+                    {s.bytes.diffs > 0 && (
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-violet-500 dark:bg-violet-400" />
+                        Diffs {formatBytes(s.bytes.diffs)}
+                      </span>
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -427,13 +554,50 @@ export function SessionPeekDrawer({
 
           {/* Tabs */}
           <div className="flex items-center gap-1 border-b border-zinc-200 px-4 pt-1.5 text-[13px] dark:border-zinc-800">
-            {(
-              [
-                ["transcript", "Transcript", detail.messages.length, MessageSquare],
-                ["diffs", "Diffs", detail.diffs.length, FileDiff],
-                ["events", "Events", s.eventCount, Activity],
-                ["raw", "Raw JSON", null, Code2],
-              ] as const
+            {(s.agent === "claude-code"
+              ? ([
+                  [
+                    "transcript",
+                    "Transcript",
+                    detail.messages.length,
+                    MessageSquare,
+                  ],
+                  [
+                    "events",
+                    "Storage",
+                    (s.subagentFileCount ?? 0) + (s.toolResultFileCount ?? 0),
+                    HardDrive,
+                  ],
+                  ["raw", "Raw JSON", null, Code2],
+                ] as const)
+              : s.agent === "codex"
+              ? ([
+                  [
+                    "transcript",
+                    "Transcript",
+                    detail.messages.length,
+                    MessageSquare,
+                  ],
+                  ["diffs", "Diffs", detail.diffs.length, FileDiff],
+                  [
+                    "events",
+                    "Items",
+                    detail.eventBreakdown.reduce((acc, e) => acc + e.count, 0),
+                    Activity,
+                  ],
+                  ["raw", "Raw JSON", null, Code2],
+                ] as const)
+              : ([
+                  [
+                    "transcript",
+                    "Transcript",
+                    detail.messages.length,
+                    MessageSquare,
+                  ],
+                  ["diffs", "Diffs", detail.diffs.length, FileDiff],
+                  ["events", "Events", s.eventCount, Activity],
+                  ["raw", "Raw JSON", null, Code2],
+                ] as const)
             ).map(([id, label, count, Icon]) => (
               <button
                 key={id}
@@ -457,7 +621,7 @@ export function SessionPeekDrawer({
           </div>
 
           {/* Tab Body */}
-          <div className="flex-1 overflow-y-auto p-4">
+          <div ref={bodyRef} className="flex-1 overflow-y-auto p-4">
             {tab === "transcript" && (
               <div className="animate-occ-fade space-y-3">
                 <div className="flex flex-wrap items-center gap-2.5">
@@ -500,6 +664,13 @@ export function SessionPeekDrawer({
                     Tools
                   </label>
                 </div>
+
+                {detail.messagesTruncated && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
+                    Showing the latest {detail.messages.length.toLocaleString()}{" "}
+                    conversation turns from this large JSONL transcript.
+                  </div>
+                )}
 
                 {filteredMessages.length === 0 ? (
                   <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-6 text-center text-[13px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950/40">
@@ -609,7 +780,11 @@ export function SessionPeekDrawer({
                   <>
                     <div className="rounded-xl border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950/60">
                       <div className="border-b border-zinc-200 px-3.5 py-2.5 text-[13px] font-medium text-zinc-800 dark:border-zinc-800 dark:text-zinc-200">
-                        Event log breakdown by type
+                        {s.agent === "claude-code"
+                          ? "Companion storage breakdown"
+                          : s.agent === "codex"
+                          ? "Codex thread item breakdown"
+                          : "Event log breakdown by type"}
                       </div>
                       <div className="divide-y divide-zinc-200/80 dark:divide-zinc-800/70">
                         {detail.eventBreakdown.map((ev) => (
@@ -621,7 +796,13 @@ export function SessionPeekDrawer({
                               {ev.type}
                             </span>
                             <span className="text-zinc-500 dark:text-zinc-400">
-                              {ev.count.toLocaleString()} rows ·{" "}
+                              {ev.count.toLocaleString()}{" "}
+                              {s.agent === "claude-code"
+                                ? "files"
+                                : s.agent === "codex"
+                                ? "items"
+                                : "rows"}{" "}
+                              ·{" "}
                               <span className="font-medium text-amber-700 dark:text-amber-300">
                                 {formatBytes(ev.bytes)}
                               </span>
@@ -634,7 +815,11 @@ export function SessionPeekDrawer({
                     {detail.sampleEvents.length > 0 && (
                       <div className="space-y-2">
                         <div className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                          Latest {detail.sampleEvents.length} events (preview)
+                          {s.agent === "claude-code"
+                            ? `Largest ${detail.sampleEvents.length} subagent transcripts`
+                            : s.agent === "codex"
+                            ? "Rollout & media artifacts"
+                            : `Latest ${detail.sampleEvents.length} events (preview)`}
                         </div>
                         {detail.sampleEvents.map((ev, i) => (
                           <div

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { filterSessions } from "../src/shared/filter.js";
-import type { SessionSummary, StorageSource } from "../src/shared/types.js";
+import {
+  agentForSource,
+  type SessionSummary,
+  type StorageSource,
+} from "../src/shared/types.js";
 
 function makeSession(
   id: string,
@@ -12,6 +16,7 @@ function makeSession(
   return {
     key: `${source}:${id}`,
     id,
+    agent: agentForSource(source),
     source,
     title: `Session ${id}`,
     slug: id,
@@ -131,5 +136,69 @@ describe("filterSessions date ranges and facets", () => {
         (s) => s.source === "sqlite-v2"
       )
     ).toBe(true);
+  });
+
+  it("filters by agent and searches git branches", () => {
+    const withClaude: SessionSummary[] = [
+      ...sample,
+      makeSession("cc_001", "claude-jsonl", "2026-12-17T12:00:00", {
+        gitBranch: "feat/passkeys",
+      }),
+    ];
+
+    expect(
+      filterSessions(withClaude, { agents: ["claude-code"] }).map((s) => s.id)
+    ).toEqual(["cc_001"]);
+
+    expect(
+      filterSessions(withClaude, { agents: ["opencode"] }).every(
+        (s) => s.agent === "opencode"
+      )
+    ).toBe(true);
+
+    expect(
+      filterSessions(withClaude, { search: "passkeys" }).map((s) => s.id)
+    ).toEqual(["cc_001"]);
+
+    const withCodex: SessionSummary[] = [
+      ...withClaude,
+      makeSession("cx_user", "codex-sqlite", "2026-12-17T15:00:00", {
+        threadKind: "user",
+      }),
+      makeSession("cx_sub", "codex-sqlite", "2026-12-17T14:00:00", {
+        isSubagent: true,
+        threadKind: "subagent",
+        agentNickname: "Maxwell",
+      }),
+      makeSession("cx_guard", "codex-sqlite", "2026-12-17T13:00:00", {
+        isSubagent: true,
+        threadKind: "guardian_review",
+      }),
+    ];
+
+    expect(
+      filterSessions(withCodex, {
+        agents: ["codex"],
+        roleFilter: "root",
+      }).map((s) => s.id)
+    ).toEqual(["cx_user"]);
+
+    expect(
+      filterSessions(withCodex, {
+        agents: ["codex"],
+        roleFilter: "subagents",
+      }).map((s) => s.id)
+    ).toEqual(["cx_sub"]);
+
+    expect(
+      filterSessions(withCodex, {
+        agents: ["codex"],
+        roleFilter: "guardian",
+      }).map((s) => s.id)
+    ).toEqual(["cx_guard"]);
+
+    expect(
+      filterSessions(withCodex, { search: "maxwell" }).map((s) => s.id)
+    ).toEqual(["cx_sub"]);
   });
 });

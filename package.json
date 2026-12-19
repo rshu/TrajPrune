@@ -1,14 +1,15 @@
 {
-  "name": "opencode-cleaner",
-  "version": "0.1.0",
-  "description": "Local Web UI and CLI to inspect, filter, and safely clean up OpenCode 1.x (JSON & SQLite v1) and 2.x (SQLite v2) sessions.",
+  "name": "trajprune",
+  "version": "0.3.0",
+  "description": "Local Web UI and CLI to inspect, filter, and safely prune OpenCode (1.x & 2.x), Claude Code, and Codex sessions.",
   "type": "module",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/rshu/opencode-cleaner.git"
+    "url": "https://github.com/rshu/TrajPrune.git"
   },
   "bin": {
+    "trajprune": "./dist/server/cli.js",
     "opencode-cleaner": "./dist/server/cli.js"
   },
   "files": [

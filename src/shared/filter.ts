@@ -77,6 +77,8 @@ export function filterSessions(
   sessions: SessionSummary[],
   params: FilterParams
 ): SessionSummary[] {
+  const agentSet =
+    params.agents && params.agents.length > 0 ? new Set(params.agents) : null;
   const sourceSet =
     params.sources && params.sources.length > 0
       ? new Set(params.sources)
@@ -86,6 +88,7 @@ export function filterSessions(
   const project = params.project?.trim() ?? "";
 
   const filtered = sessions.filter((s) => {
+    if (agentSet && !agentSet.has(s.agent)) return false;
     if (sourceSet && !sourceSet.has(s.source)) return false;
 
     const ts = dateField === "timeCreated" ? s.timeCreated : s.timeUpdated;
@@ -98,7 +101,18 @@ export function filterSessions(
     }
 
     if (params.roleFilter === "root" && s.isSubagent) return false;
-    if (params.roleFilter === "subagents" && !s.isSubagent) return false;
+    if (
+      params.roleFilter === "subagents" &&
+      (!s.isSubagent || s.threadKind === "guardian_review")
+    ) {
+      return false;
+    }
+    if (
+      params.roleFilter === "guardian" &&
+      s.threadKind !== "guardian_review"
+    ) {
+      return false;
+    }
 
     if (params.archivedFilter === "active" && s.timeArchived !== null) {
       return false;
@@ -131,7 +145,12 @@ export function filterSessions(
         s.slug ?? "",
         s.directory ?? "",
         s.projectId ?? "",
+        s.gitBranch ?? "",
         s.model ?? "",
+        s.agentNickname ?? "",
+        s.threadKind ?? "",
+        s.originator ?? "",
+        s.agent,
       ]
         .join(" ")
         .toLowerCase();

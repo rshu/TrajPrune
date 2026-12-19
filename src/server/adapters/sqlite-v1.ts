@@ -152,6 +152,7 @@ export function scanSqliteV1(
     return {
       key: makeSessionKey("sqlite-v1", id),
       id,
+      agent: "opencode",
       source: "sqlite-v1",
       title,
       slug,
@@ -314,6 +315,7 @@ export function getSqliteV1Summary(
   return {
     key: makeSessionKey("sqlite-v1", id),
     id,
+    agent: "opencode",
     source: "sqlite-v1",
     title,
     slug,

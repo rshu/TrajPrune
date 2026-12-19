@@ -14,7 +14,27 @@ export interface BootstrapInfo {
   token: string;
   dataDir: string;
   defaultDataDir: string;
+  opencodeDir: string;
+  defaultOpencodeDir: string;
+  claudeDir: string;
+  defaultClaudeDir: string;
+  codexDir: string;
+  defaultCodexDir: string;
   demoMode: boolean;
+}
+
+export interface DirParams {
+  opencodeDir?: string;
+  claudeDir?: string;
+  codexDir?: string;
+}
+
+export interface ProcessesResponse {
+  runningProcesses: RunningProcessInfo[];
+  opencodeProcesses: RunningProcessInfo[];
+  claudeProcesses: RunningProcessInfo[];
+  codexProcesses: RunningProcessInfo[];
+  activeClaudeSessionIds: string[];
 }
 
 let cachedToken: string | null = null;
@@ -46,6 +66,18 @@ async function handleJson<T>(res: Response): Promise<T> {
   return data;
 }
 
+function appendDirParams(params: URLSearchParams, dirs?: DirParams): void {
+  if (dirs?.opencodeDir && dirs.opencodeDir.trim()) {
+    params.set("opencodeDir", dirs.opencodeDir.trim());
+  }
+  if (dirs?.claudeDir && dirs.claudeDir.trim()) {
+    params.set("claudeDir", dirs.claudeDir.trim());
+  }
+  if (dirs?.codexDir && dirs.codexDir.trim()) {
+    params.set("codexDir", dirs.codexDir.trim());
+  }
+}
+
 export async function fetchBootstrap(): Promise<BootstrapInfo> {
   const res = await fetch("/api/bootstrap");
   const data = await handleJson<BootstrapInfo>(res);
@@ -53,9 +85,9 @@ export async function fetchBootstrap(): Promise<BootstrapInfo> {
   return data;
 }
 
-export async function fetchScan(dir?: string): Promise<ScanResponse> {
+export async function fetchScan(dirs?: DirParams): Promise<ScanResponse> {
   const params = new URLSearchParams();
-  if (dir && dir.trim()) params.set("dir", dir.trim());
+  appendDirParams(params, dirs);
   const qs = params.toString();
   const res = await fetch(`/api/scan${qs ? `?${qs}` : ""}`);
   return handleJson<ScanResponse>(res);
@@ -63,71 +95,91 @@ export async function fetchScan(dir?: string): Promise<ScanResponse> {
 
 export async function fetchSessionDetail(
   key: string,
-  dir?: string
+  dirs?: DirParams
 ): Promise<SessionDetail> {
   const params = new URLSearchParams({ key });
-  if (dir && dir.trim()) params.set("dir", dir.trim());
+  appendDirParams(params, dirs);
   const res = await fetch(`/api/session?${params.toString()}`);
   return handleJson<SessionDetail>(res);
 }
 
-export function getExportUrl(key: string, dir?: string): string {
+export function getExportUrl(key: string, dirs?: DirParams): string {
   const params = new URLSearchParams({ key });
-  if (dir && dir.trim()) params.set("dir", dir.trim());
+  appendDirParams(params, dirs);
   return `/api/session/export?${params.toString()}`;
 }
 
-export async function fetchRunningProcesses(): Promise<{
-  runningProcesses: RunningProcessInfo[];
-}> {
-  const res = await fetch("/api/processes");
-  return handleJson<{ runningProcesses: RunningProcessInfo[] }>(res);
+export async function fetchRunningProcesses(
+  dirs?: DirParams
+): Promise<ProcessesResponse> {
+  const params = new URLSearchParams();
+  if (dirs?.claudeDir && dirs.claudeDir.trim()) {
+    params.set("claudeDir", dirs.claudeDir.trim());
+  }
+  const qs = params.toString();
+  const res = await fetch(`/api/processes${qs ? `?${qs}` : ""}`);
+  return handleJson<ProcessesResponse>(res);
 }
 
 export async function postDeleteSessions(
   req: DeleteRequest,
-  dir?: string
+  dirs?: DirParams
 ): Promise<DeleteResult> {
   const token = await ensureToken();
   const res = await fetch("/api/sessions/delete", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "X-OpenCode-Cleaner-Token": token,
+      "X-TrajPrune-Token": token,
     },
-    body: JSON.stringify({ ...req, dir }),
+    body: JSON.stringify({
+      ...req,
+      opencodeDir: dirs?.opencodeDir,
+      claudeDir: dirs?.claudeDir,
+      codexDir: dirs?.codexDir,
+    }),
   });
   return handleJson<DeleteResult>(res);
 }
 
 export async function postMaintenance(
   req: MaintenanceRequest,
-  dir?: string
+  dirs?: DirParams
 ): Promise<MaintenanceResult> {
   const token = await ensureToken();
   const res = await fetch("/api/maintenance", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "X-OpenCode-Cleaner-Token": token,
+      "X-TrajPrune-Token": token,
     },
-    body: JSON.stringify({ ...req, dir }),
+    body: JSON.stringify({
+      ...req,
+      opencodeDir: dirs?.opencodeDir,
+      claudeDir: dirs?.claudeDir,
+      codexDir: dirs?.codexDir,
+    }),
   });
   return handleJson<MaintenanceResult>(res);
 }
 
 export async function postDeleteBackups(
   req: DeleteBackupsRequest,
-  dir?: string
+  dirs?: DirParams
 ): Promise<DeleteBackupsResult> {
   const token = await ensureToken();
   const res = await fetch("/api/backups/delete", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "X-OpenCode-Cleaner-Token": token,
+      "X-TrajPrune-Token": token,
     },
-    body: JSON.stringify({ ...req, dir }),
+    body: JSON.stringify({
+      ...req,
+      opencodeDir: dirs?.opencodeDir,
+      claudeDir: dirs?.claudeDir,
+      codexDir: dirs?.codexDir,
+    }),
   });
   return handleJson<DeleteBackupsResult>(res);
 }

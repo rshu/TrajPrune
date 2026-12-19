@@ -3,13 +3,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type {
+  AgentId,
   BackupEntry,
   DeleteBackupsResult,
   RunningProcessInfo,
 } from "../shared/types.js";
 import { openSqlite } from "./sqlite-driver.js";
 
-export const BACKUPS_DIR_NAME = ".opencode-cleaner-backups";
+export const BACKUPS_DIR_NAME = ".trajprune-backups";
+export const LEGACY_BACKUPS_DIR_NAME = ".opencode-cleaner-backups";
+export const LEGACY_BACKUPS_DIR_NAMES = [
+  ".agent-cleaner-backups",
+  ".opencode-cleaner-backups",
+] as const;
 
 export function resolveDefaultDataDir(): string {
   if (process.platform === "win32") {
@@ -22,6 +28,22 @@ export function resolveDefaultDataDir(): string {
     return path.join(xdg.trim(), "opencode");
   }
   return path.join(os.homedir(), ".local", "share", "opencode");
+}
+
+export function resolveDefaultClaudeDir(): string {
+  const custom = process.env.CLAUDE_CONFIG_DIR;
+  if (custom && custom.trim().length > 0) {
+    return expandUserPath(custom);
+  }
+  return path.join(os.homedir(), ".claude");
+}
+
+export function resolveDefaultCodexDir(): string {
+  const custom = process.env.CODEX_HOME;
+  if (custom && custom.trim().length > 0) {
+    return expandUserPath(custom);
+  }
+  return path.join(os.homedir(), ".codex");
 }
 
 export function resolveDbPath(dataDir: string): string {
@@ -72,6 +94,31 @@ export function getDirectoryBytes(dirPath: string): number {
     }
   }
   return total;
+}
+
+const dirBytesCache = new Map<
+  string,
+  { bytes: number; mtimeMs: number; expiresAt: number }
+>();
+
+export function getDirectoryBytesCached(
+  dirPath: string,
+  ttlMs = 60_000
+): number {
+  let mtimeMs = 0;
+  try {
+    mtimeMs = fs.statSync(dirPath).mtimeMs;
+  } catch {
+    return 0;
+  }
+  const now = Date.now();
+  const cached = dirBytesCache.get(dirPath);
+  if (cached && cached.mtimeMs === mtimeMs && cached.expiresAt > now) {
+    return cached.bytes;
+  }
+  const bytes = getDirectoryBytes(dirPath);
+  dirBytesCache.set(dirPath, { bytes, mtimeMs, expiresAt: now + ttlMs });
+  return bytes;
 }
 
 export function getFileSizeSafe(filePath: string): number {
@@ -137,7 +184,13 @@ export function detectRunningOpencode(): RunningProcessInfo[] {
 
       const lower = cmd.toLowerCase();
       // Exclude our own tool, editors/shells merely referencing directories, etc.
-      if (lower.includes("opencode-cleaner")) continue;
+      if (
+        lower.includes("trajprune") ||
+        lower.includes("opencode-cleaner") ||
+        lower.includes("agent-cleaner")
+      ) {
+        continue;
+      }
       if (lower.includes("vitest") || lower.includes("esbuild")) continue;
 
       // Match actual opencode binary or desktop app invocation
@@ -151,7 +204,7 @@ export function detectRunningOpencode(): RunningProcessInfo[] {
         /(^|\s)(\S*\/)?opencode(\s|$)/.test(cmd);
 
       if (isOpencodeBinary) {
-        matches.push({ pid, command: cmd.slice(0, 180) });
+        matches.push({ pid, command: cmd.slice(0, 180), agent: "opencode" });
       }
     }
     return matches;
@@ -181,7 +234,7 @@ export async function backupSqliteDb(
   backupDir: string
 ): Promise<string | null> {
   if (!fs.existsSync(dbPath)) return null;
-  const dest = path.join(backupDir, "opencode.db");
+  const dest = path.join(backupDir, path.basename(dbPath));
 
   // Prefer VACUUM INTO so WAL contents are folded cleanly into a single self-contained snapshot
   try {
@@ -206,34 +259,43 @@ export async function backupSqliteDb(
   }
 }
 
-export function listBackups(dataDir: string): BackupEntry[] {
-  const backupsRoot = path.join(dataDir, BACKUPS_DIR_NAME);
-  if (!fs.existsSync(backupsRoot)) return [];
-
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(backupsRoot, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-
+export function listBackups(
+  dataDir: string,
+  agent: AgentId = "opencode"
+): BackupEntry[] {
+  const rootNames = [BACKUPS_DIR_NAME, ...LEGACY_BACKUPS_DIR_NAMES];
   const out: BackupEntry[] = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const full = path.join(backupsRoot, entry.name);
-    let createdAt = 0;
+
+  for (const rootName of rootNames) {
+    const backupsRoot = path.join(dataDir, rootName);
+    if (!fs.existsSync(backupsRoot)) continue;
+
+    let entries: fs.Dirent[];
     try {
-      const st = fs.statSync(full);
-      createdAt = Math.round(st.birthtimeMs || st.mtimeMs);
+      entries = fs.readdirSync(backupsRoot, { withFileTypes: true });
     } catch {
-      createdAt = 0;
+      continue;
     }
-    out.push({
-      name: entry.name,
-      path: full,
-      createdAt,
-      bytes: getDirectoryBytes(full),
-    });
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const full = path.join(backupsRoot, entry.name);
+      let createdAt = 0;
+      try {
+        const st = fs.statSync(full);
+        createdAt = Math.round(st.birthtimeMs || st.mtimeMs);
+      } catch {
+        createdAt = 0;
+      }
+      out.push({
+        name: entry.name,
+        path: full,
+        createdAt,
+        bytes: getDirectoryBytes(full),
+        agent,
+        rootName,
+      });
+    }
   }
 
   return out.sort((a, b) => b.createdAt - a.createdAt);
@@ -243,14 +305,13 @@ export function deleteBackups(
   dataDir: string,
   names: string[]
 ): DeleteBackupsResult {
-  const backupsRoot = path.resolve(dataDir, BACKUPS_DIR_NAME);
+  const roots = [
+    path.resolve(dataDir, BACKUPS_DIR_NAME),
+    ...LEGACY_BACKUPS_DIR_NAMES.map((dir) => path.resolve(dataDir, dir)),
+  ];
   const deletedNames: string[] = [];
   const warnings: string[] = [];
   let bytesFreed = 0;
-
-  if (!fs.existsSync(backupsRoot)) {
-    return { deletedNames, bytesFreed, warnings };
-  }
 
   const uniqueNames = Array.from(new Set(names));
   for (const rawName of uniqueNames) {
@@ -268,38 +329,50 @@ export function deleteBackups(
       continue;
     }
 
-    const target = path.resolve(backupsRoot, name);
-    if (!target.startsWith(backupsRoot + path.sep)) {
-      warnings.push(`Skipped unsafe backup path: ${name}`);
-      continue;
+    let removedThis = false;
+    for (const backupsRoot of roots) {
+      if (!fs.existsSync(backupsRoot)) continue;
+      const target = path.resolve(backupsRoot, name);
+      if (!target.startsWith(backupsRoot + path.sep)) continue;
+
+      let lstat: fs.Stats;
+      try {
+        lstat = fs.lstatSync(target);
+      } catch {
+        continue;
+      }
+
+      if (lstat.isSymbolicLink()) {
+        warnings.push(`Skipped symlink backup entry: ${name}`);
+        removedThis = true;
+        break;
+      }
+
+      const size = lstat.isDirectory() ? getDirectoryBytes(target) : lstat.size;
+      fs.rmSync(target, { recursive: true, force: true });
+      deletedNames.push(name);
+      bytesFreed += size;
+      removedThis = true;
+      break;
     }
 
-    let lstat: fs.Stats;
-    try {
-      lstat = fs.lstatSync(target);
-    } catch {
+    if (!removedThis) {
       warnings.push(`Backup not found: ${name}`);
-      continue;
     }
-
-    if (lstat.isSymbolicLink()) {
-      warnings.push(`Skipped symlink backup entry: ${name}`);
-      continue;
-    }
-
-    const size = lstat.isDirectory() ? getDirectoryBytes(target) : lstat.size;
-    fs.rmSync(target, { recursive: true, force: true });
-    deletedNames.push(name);
-    bytesFreed += size;
   }
 
-  // Remove the backups root directory if it is now completely empty
-  try {
-    if (fs.readdirSync(backupsRoot).length === 0) {
-      fs.rmdirSync(backupsRoot);
+  // Remove empty backup root directories cleanly
+  for (const backupsRoot of roots) {
+    try {
+      if (
+        fs.existsSync(backupsRoot) &&
+        fs.readdirSync(backupsRoot).length === 0
+      ) {
+        fs.rmdirSync(backupsRoot);
+      }
+    } catch {
+      // ignore if non-empty or already removed
     }
-  } catch {
-    // ignore if non-empty or already removed
   }
 
   return { deletedNames, bytesFreed, warnings };

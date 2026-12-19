@@ -8,10 +8,14 @@ import type {
   DeleteRequest,
   MaintenanceRequest,
 } from "../shared/types.js";
+import { detectRunningClaude } from "./adapters/claude-code.js";
+import { detectRunningCodex } from "./adapters/codex.js";
 import {
   deleteBackups,
   detectRunningOpencode,
   expandUserPath,
+  resolveDefaultClaudeDir,
+  resolveDefaultCodexDir,
   resolveDefaultDataDir,
 } from "./safety.js";
 import {
@@ -34,6 +38,8 @@ const MIME_TYPES: Record<string, string> = {
 
 export interface ServerOptions {
   dataDir?: string;
+  claudeDir?: string | null;
+  codexDir?: string | null;
   port?: number;
   host?: string;
   demoMode?: boolean;
@@ -46,6 +52,8 @@ export interface RunningServer {
   port: number;
   token: string;
   dataDir: string;
+  claudeDir: string | null;
+  codexDir: string | null;
   close(): Promise<void>;
 }
 
@@ -124,6 +132,14 @@ export async function startServer(
   const initialDataDir = expandUserPath(
     options.dataDir ?? resolveDefaultDataDir()
   );
+  const initialClaudeDir =
+    options.claudeDir === null
+      ? null
+      : expandUserPath(options.claudeDir ?? resolveDefaultClaudeDir());
+  const initialCodexDir =
+    options.codexDir === null
+      ? null
+      : expandUserPath(options.codexDir ?? resolveDefaultCodexDir());
   const demoMode = options.demoMode ?? false;
   const token = crypto.randomBytes(24).toString("hex");
   const staticDir = resolveStaticDir(options.staticDir);
@@ -140,38 +156,93 @@ export async function startServer(
       }
 
       const method = req.method ?? "GET";
-      const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
+      const url = new URL(
+        req.url ?? "/",
+        `http://${req.headers.host ?? "127.0.0.1"}`
+      );
       const pathname = url.pathname;
 
-      const resolveTargetDir = (override?: string | null): string => {
+      const resolveTargetOpencodeDir = (override?: string | null): string => {
         if (override && override.trim().length > 0) {
           return expandUserPath(override);
         }
         return initialDataDir;
       };
 
+      const resolveTargetClaudeDir = (
+        override?: string | null
+      ): string | null => {
+        if (override && override.trim().length > 0) {
+          return expandUserPath(override);
+        }
+        return initialClaudeDir;
+      };
+
+      const resolveTargetCodexDir = (
+        override?: string | null
+      ): string | null => {
+        if (override && override.trim().length > 0) {
+          return expandUserPath(override);
+        }
+        return initialCodexDir;
+      };
+
       // ---- API Routes ----
       if (pathname === "/api/bootstrap" && method === "GET") {
+        const defaultOpencodeDir = resolveDefaultDataDir();
+        const defaultClaudeDir = resolveDefaultClaudeDir();
+        const defaultCodexDir = resolveDefaultCodexDir();
         sendJson(res, 200, {
           token,
           dataDir: initialDataDir,
-          defaultDataDir: resolveDefaultDataDir(),
+          defaultDataDir: defaultOpencodeDir,
+          opencodeDir: initialDataDir,
+          defaultOpencodeDir,
+          claudeDir: initialClaudeDir ?? "",
+          defaultClaudeDir,
+          codexDir: initialCodexDir ?? "",
+          defaultCodexDir,
           demoMode,
         });
         return;
       }
 
       if (pathname === "/api/scan" && method === "GET") {
-        const targetDir = resolveTargetDir(url.searchParams.get("dir"));
-        const data = await scanWorkspace(targetDir);
+        const targetDir = resolveTargetOpencodeDir(
+          url.searchParams.get("opencodeDir") ?? url.searchParams.get("dir")
+        );
+        const targetClaudeDir = resolveTargetClaudeDir(
+          url.searchParams.get("claudeDir")
+        );
+        const targetCodexDir = resolveTargetCodexDir(
+          url.searchParams.get("codexDir")
+        );
+        const data = await scanWorkspace(
+          targetDir,
+          targetClaudeDir,
+          targetCodexDir
+        );
         sendJson(res, 200, data);
         return;
       }
 
       if (pathname === "/api/session" && method === "GET") {
         const key = url.searchParams.get("key") ?? "";
-        const targetDir = resolveTargetDir(url.searchParams.get("dir"));
-        const detail = await peekSession(targetDir, key);
+        const targetDir = resolveTargetOpencodeDir(
+          url.searchParams.get("opencodeDir") ?? url.searchParams.get("dir")
+        );
+        const targetClaudeDir = resolveTargetClaudeDir(
+          url.searchParams.get("claudeDir")
+        );
+        const targetCodexDir = resolveTargetCodexDir(
+          url.searchParams.get("codexDir")
+        );
+        const detail = await peekSession(
+          targetDir,
+          key,
+          targetClaudeDir,
+          targetCodexDir
+        );
         if (!detail) {
           sendJson(res, 404, { error: `Session not found: ${key}` });
           return;
@@ -182,8 +253,21 @@ export async function startServer(
 
       if (pathname === "/api/session/export" && method === "GET") {
         const key = url.searchParams.get("key") ?? "";
-        const targetDir = resolveTargetDir(url.searchParams.get("dir"));
-        const detail = await peekSession(targetDir, key);
+        const targetDir = resolveTargetOpencodeDir(
+          url.searchParams.get("opencodeDir") ?? url.searchParams.get("dir")
+        );
+        const targetClaudeDir = resolveTargetClaudeDir(
+          url.searchParams.get("claudeDir")
+        );
+        const targetCodexDir = resolveTargetCodexDir(
+          url.searchParams.get("codexDir")
+        );
+        const detail = await peekSession(
+          targetDir,
+          key,
+          targetClaudeDir,
+          targetCodexDir
+        );
         if (!detail) {
           sendJson(res, 404, { error: `Session not found: ${key}` });
           return;
@@ -200,61 +284,126 @@ export async function startServer(
       }
 
       if (pathname === "/api/processes" && method === "GET") {
-        sendJson(res, 200, { runningProcesses: detectRunningOpencode() });
+        const targetClaudeDir = resolveTargetClaudeDir(
+          url.searchParams.get("claudeDir")
+        );
+        const opencodeProcesses = detectRunningOpencode();
+        const claude = targetClaudeDir
+          ? detectRunningClaude(targetClaudeDir)
+          : { activeSessionIds: new Set<string>(), runningProcesses: [] };
+        const codexProcesses = detectRunningCodex();
+        sendJson(res, 200, {
+          runningProcesses: [
+            ...opencodeProcesses,
+            ...claude.runningProcesses,
+            ...codexProcesses,
+          ],
+          opencodeProcesses,
+          claudeProcesses: claude.runningProcesses,
+          codexProcesses,
+          activeClaudeSessionIds: Array.from(claude.activeSessionIds),
+        });
         return;
       }
 
       // Mutating routes require our per-session CSRF token
       if (pathname.startsWith("/api/") && method !== "GET" && method !== "HEAD") {
-        const provided = req.headers["x-opencode-cleaner-token"];
+        const provided =
+          req.headers["x-trajprune-token"] ??
+          req.headers["x-agent-cleaner-token"] ??
+          req.headers["x-opencode-cleaner-token"];
         if (provided !== token) {
-          sendJson(res, 403, { error: "Invalid or missing session security token" });
+          sendJson(res, 403, {
+            error: "Invalid or missing session security token",
+          });
           return;
         }
       }
 
       if (pathname === "/api/sessions/delete" && method === "POST") {
-        const body = await readJsonBody<DeleteRequest & { dir?: string }>(req);
+        const body = await readJsonBody<
+          DeleteRequest & {
+            dir?: string;
+            opencodeDir?: string;
+            claudeDir?: string;
+            codexDir?: string;
+          }
+        >(req);
         if (!Array.isArray(body.keys) || body.keys.length === 0) {
           sendJson(res, 400, { error: "keys array is required" });
           return;
         }
-        const targetDir = resolveTargetDir(body.dir);
-        const result = await deleteSessions(targetDir, body);
+        const targetDir = resolveTargetOpencodeDir(body.opencodeDir ?? body.dir);
+        const targetClaudeDir = resolveTargetClaudeDir(body.claudeDir);
+        const targetCodexDir = resolveTargetCodexDir(body.codexDir);
+        const result = await deleteSessions(
+          targetDir,
+          body,
+          targetClaudeDir,
+          targetCodexDir
+        );
         sendJson(res, 200, result);
         return;
       }
 
       if (pathname === "/api/maintenance" && method === "POST") {
-        const body = await readJsonBody<MaintenanceRequest & { dir?: string }>(
-          req
-        );
+        const body = await readJsonBody<
+          MaintenanceRequest & {
+            dir?: string;
+            opencodeDir?: string;
+            claudeDir?: string;
+            codexDir?: string;
+          }
+        >(req);
         if (!body.action) {
           sendJson(res, 400, { error: "action is required" });
           return;
         }
-        const targetDir = resolveTargetDir(body.dir);
-        const result = await runMaintenance(targetDir, body);
+        const targetDir = resolveTargetOpencodeDir(body.opencodeDir ?? body.dir);
+        const targetClaudeDir = resolveTargetClaudeDir(body.claudeDir);
+        const targetCodexDir = resolveTargetCodexDir(body.codexDir);
+        const result = await runMaintenance(
+          targetDir,
+          body,
+          targetClaudeDir,
+          targetCodexDir
+        );
         sendJson(res, 200, result);
         return;
       }
 
       if (pathname === "/api/backups/delete" && method === "POST") {
         const body = await readJsonBody<
-          DeleteBackupsRequest & { dir?: string }
+          DeleteBackupsRequest & {
+            dir?: string;
+            opencodeDir?: string;
+            claudeDir?: string;
+            codexDir?: string;
+          }
         >(req);
         if (!Array.isArray(body.names) || body.names.length === 0) {
           sendJson(res, 400, { error: "names array is required" });
           return;
         }
-        const targetDir = resolveTargetDir(body.dir);
+        const targetDir =
+          body.agent === "claude-code"
+            ? resolveTargetClaudeDir(body.claudeDir)
+            : body.agent === "codex"
+            ? resolveTargetCodexDir(body.codexDir)
+            : resolveTargetOpencodeDir(body.opencodeDir ?? body.dir);
+        if (!targetDir) {
+          sendJson(res, 400, { error: "Target backup directory not configured" });
+          return;
+        }
         const result = deleteBackups(targetDir, body.names);
         sendJson(res, 200, result);
         return;
       }
 
       if (pathname.startsWith("/api/")) {
-        sendJson(res, 404, { error: `Unknown API route: ${method} ${pathname}` });
+        sendJson(res, 404, {
+          error: `Unknown API route: ${method} ${pathname}`,
+        });
         return;
       }
 
@@ -262,14 +411,19 @@ export async function startServer(
       if (!staticDir) {
         res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
         res.end(
-          "OpenCode Cleaner API server is running. Build the frontend (`npm run build:web`) or run Vite dev server (`npm run dev:web`)."
+          "TrajPrune API server is running. Build the frontend (`npm run build:web`) or run Vite dev server (`npm run dev:web`)."
         );
         return;
       }
 
-      let relPath = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+      const relPath =
+        pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
       let filePath = path.resolve(staticDir, relPath);
-      if (!filePath.startsWith(staticDir) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      if (
+        !filePath.startsWith(staticDir) ||
+        !fs.existsSync(filePath) ||
+        fs.statSync(filePath).isDirectory()
+      ) {
         filePath = path.join(staticDir, "index.html");
       }
 
@@ -318,6 +472,8 @@ export async function startServer(
     port: boundPort,
     token,
     dataDir: initialDataDir,
+    claudeDir: initialClaudeDir,
+    codexDir: initialCodexDir,
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));

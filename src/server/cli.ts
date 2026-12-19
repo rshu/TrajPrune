@@ -2,12 +2,23 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createDemoFixture } from "./fixtures.js";
+import {
+  createClaudeDemoFixture,
+  createCodexDemoFixture,
+  createDemoFixture,
+} from "./fixtures.js";
 import { startServer } from "./index.js";
-import { expandUserPath, resolveDefaultDataDir } from "./safety.js";
+import {
+  expandUserPath,
+  resolveDefaultClaudeDir,
+  resolveDefaultCodexDir,
+  resolveDefaultDataDir,
+} from "./safety.js";
 
 interface CliArgs {
-  dir?: string;
+  opencodeDir?: string;
+  claudeDir?: string;
+  codexDir?: string;
   port: number;
   open: boolean;
   demo: boolean;
@@ -34,10 +45,20 @@ function parseArgs(argv: string[]): CliArgs {
       parsed.open = false;
     } else if (arg === "--demo") {
       parsed.demo = true;
-    } else if (arg === "--dir" || arg === "-d") {
-      parsed.dir = argv[++i];
+    } else if (arg === "--dir" || arg === "-d" || arg === "--opencode-dir") {
+      parsed.opencodeDir = argv[++i];
     } else if (arg.startsWith("--dir=")) {
-      parsed.dir = arg.slice(6);
+      parsed.opencodeDir = arg.slice(6);
+    } else if (arg.startsWith("--opencode-dir=")) {
+      parsed.opencodeDir = arg.slice("--opencode-dir=".length);
+    } else if (arg === "--claude-dir") {
+      parsed.claudeDir = argv[++i];
+    } else if (arg.startsWith("--claude-dir=")) {
+      parsed.claudeDir = arg.slice("--claude-dir=".length);
+    } else if (arg === "--codex-dir") {
+      parsed.codexDir = argv[++i];
+    } else if (arg.startsWith("--codex-dir=")) {
+      parsed.codexDir = arg.slice("--codex-dir=".length);
     } else if (arg === "--port" || arg === "-p") {
       const p = Number(argv[++i]);
       if (Number.isFinite(p) && p >= 0 && p <= 65535) parsed.port = p;
@@ -50,18 +71,21 @@ function parseArgs(argv: string[]): CliArgs {
 }
 
 function printHelp(): void {
-  console.log(`opencode-cleaner — Inspect, filter, and safely clean OpenCode 1.x & 2.x sessions
+  console.log(`trajprune — Inspect, filter, and safely prune OpenCode, Claude Code & Codex sessions
 
 Usage:
-  opencode-cleaner [options]
+  trajprune [options]
+  opencode-cleaner [options]   (legacy alias)
 
 Options:
-  -d, --dir <path>    OpenCode data directory (default: ~/.local/share/opencode)
-  -p, --port <port>   Local HTTP port to bind on 127.0.0.1 (default: 4317)
-      --no-open       Do not automatically open the browser
-      --demo          Launch with a temporary synthetic 1.x + 2.x demo dataset
-  -v, --version       Print version
-  -h, --help          Show this help message
+  -d, --opencode-dir <path>  OpenCode data directory (default: ~/.local/share/opencode)
+      --claude-dir <path>    Claude Code directory (default: $CLAUDE_CONFIG_DIR or ~/.claude)
+      --codex-dir <path>     Codex directory (default: $CODEX_HOME or ~/.codex)
+  -p, --port <port>          Local HTTP port to bind on 127.0.0.1 (default: 4317)
+      --no-open              Do not automatically open the browser
+      --demo                 Launch with synthetic OpenCode + Claude Code + Codex datasets
+  -v, --version              Print version
+  -h, --help                 Show this help message
 `);
 }
 
@@ -89,33 +113,49 @@ async function main(): Promise<void> {
     return;
   }
   if (args.version) {
-    console.log("opencode-cleaner 0.1.0");
+    console.log("trajprune 0.3.0");
     return;
   }
 
-  let dataDir = args.dir
-    ? expandUserPath(args.dir)
+  let dataDir = args.opencodeDir
+    ? expandUserPath(args.opencodeDir)
     : resolveDefaultDataDir();
+  let claudeDir = args.claudeDir
+    ? expandUserPath(args.claudeDir)
+    : resolveDefaultClaudeDir();
+  let codexDir = args.codexDir
+    ? expandUserPath(args.codexDir)
+    : resolveDefaultCodexDir();
   let tempDemoDir: string | null = null;
 
   if (args.demo) {
-    tempDemoDir = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-cleaner-demo-"));
-    await createDemoFixture(tempDemoDir);
-    dataDir = tempDemoDir;
+    tempDemoDir = fs.mkdtempSync(path.join(os.tmpdir(), "trajprune-demo-"));
+    dataDir = path.join(tempDemoDir, "opencode");
+    claudeDir = path.join(tempDemoDir, "claude");
+    codexDir = path.join(tempDemoDir, "codex");
+    await createDemoFixture(dataDir);
+    await createClaudeDemoFixture(claudeDir);
+    await createCodexDemoFixture(codexDir);
   }
 
   const running = await startServer({
     dataDir,
+    claudeDir,
+    codexDir,
     port: args.port,
     demoMode: args.demo,
   });
 
   console.log("");
-  console.log("  OpenCode Cleaner");
-  console.log(`  URL:       ${running.url}`);
-  console.log(`  Data dir:  ${running.dataDir}`);
+  console.log("  TrajPrune");
+  console.log(`  URL:          ${running.url}`);
+  console.log(`  OpenCode:     ${running.dataDir}`);
+  console.log(`  Claude Code:  ${running.claudeDir ?? "(disabled)"}`);
+  console.log(`  Codex:        ${running.codexDir ?? "(disabled)"}`);
   if (args.demo) {
-    console.log("  Mode:      DEMO (temporary synthetic 1.x JSON + 1.x SQLite + 2.x SQLite)");
+    console.log(
+      "  Mode:         DEMO (synthetic OpenCode + Claude Code + Codex sessions)"
+    );
   }
   console.log("  Press Ctrl+C to stop.");
   console.log("");
@@ -141,6 +181,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error("Failed to start opencode-cleaner:", err);
+  console.error("Failed to start trajprune:", err);
   process.exit(1);
 });

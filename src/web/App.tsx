@@ -2,28 +2,36 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  Cpu,
   FolderOpen,
+  LayoutGrid,
   Layers,
   Loader2,
   Moon,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Sun,
+  Terminal,
   X,
 } from "lucide-react";
 import { filterSessions } from "../shared/filter.js";
 import {
   clearSelectionState,
   createSelectionState,
+  deselectKeysInView,
   invertSelectionKeys,
   moveSelectionCursor,
   pruneSelectionState,
-  selectAllKeys,
+  selectKeysInView,
   selectRangeTo,
   toggleSingleSelection,
   type SelectionState,
 } from "../shared/selection.js";
 import type {
+  AgentId,
+  DeleteMode,
   FilterParams,
   MaintenanceAction,
   ScanResponse,
@@ -39,6 +47,7 @@ import {
   postDeleteBackups,
   postDeleteSessions,
   postMaintenance,
+  type DirParams,
 } from "./api.js";
 import { DeleteModal } from "./components/DeleteModal.js";
 import { FilterBar } from "./components/FilterBar.js";
@@ -46,7 +55,7 @@ import { MaintenanceModal } from "./components/MaintenanceModal.js";
 import { SessionPeekDrawer } from "./components/SessionPeekDrawer.js";
 import { SessionTable } from "./components/SessionTable.js";
 import { StorageOverviewCards } from "./components/StorageOverview.js";
-import { formatBytes } from "./utils/format.js";
+import { formatBytes, shortenPath } from "./utils/format.js";
 
 const INITIAL_FILTER: FilterParams = {
   sources: [],
@@ -73,11 +82,15 @@ interface Notice {
 }
 
 type Theme = "dark" | "light";
+type AgentTab = "all" | AgentId;
 
 function getInitialTheme(): Theme {
   if (typeof window === "undefined") return "dark";
   try {
-    const saved = window.localStorage.getItem("occ-theme");
+    const saved =
+      window.localStorage.getItem("trajprune-theme") ??
+      window.localStorage.getItem("ac-theme") ??
+      window.localStorage.getItem("occ-theme");
     if (saved === "light" || saved === "dark") return saved;
   } catch {
     // ignore storage errors
@@ -87,8 +100,20 @@ function getInitialTheme(): Theme {
 
 export function App() {
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
-  const [dataDir, setDataDir] = useState("");
-  const [dirInput, setDirInput] = useState("");
+  const [activeAgent, setActiveAgent] = useState<AgentTab>("all");
+
+  const [opencodeDir, setOpencodeDir] = useState("");
+  const [claudeDir, setClaudeDir] = useState("");
+  const [codexDir, setCodexDir] = useState("");
+  const [defaultDirs, setDefaultDirs] = useState({
+    opencode: "",
+    claude: "",
+    codex: "",
+  });
+  const [opencodeDirInput, setOpencodeDirInput] = useState("");
+  const [claudeDirInput, setClaudeDirInput] = useState("");
+  const [codexDirInput, setCodexDirInput] = useState("");
+  const [pathsPanelOpen, setPathsPanelOpen] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
 
   const [scan, setScan] = useState<ScanResponse | null>(null);
@@ -111,6 +136,7 @@ export function App() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [maintenanceOpen, setMaintenanceOpen] = useState(false);
+  const [maintenanceAgent, setMaintenanceAgent] = useState<AgentId>("opencode");
   const [maintenanceBusy, setMaintenanceBusy] =
     useState<MaintenanceAction | null>(null);
   const [backupsBusy, setBackupsBusy] = useState(false);
@@ -119,25 +145,24 @@ export function App() {
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
     try {
-      window.localStorage.setItem("occ-theme", theme);
+      window.localStorage.setItem("trajprune-theme", theme);
     } catch {
       // ignore storage errors
     }
   }, [theme]);
 
-  const toggleTheme = () => {
-    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
-  };
-
-  const loadDirectory = useCallback(async (targetDir?: string) => {
+  const loadWorkspace = useCallback(async (dirs?: DirParams) => {
     setLoading(true);
     setScanError(null);
     try {
-      const result = await fetchScan(targetDir);
+      const result = await fetchScan(dirs);
       setScan(result);
-      setDataDir(result.overview.dataDir);
-      setDirInput(result.overview.dataDir);
-      // Prune selections that no longer exist
+      setOpencodeDir(result.overview.dataDir);
+      setOpencodeDirInput(result.overview.dataDir);
+      setClaudeDir(result.claudeOverview.dataDir);
+      setClaudeDirInput(result.claudeOverview.dataDir);
+      setCodexDir(result.codexOverview.dataDir);
+      setCodexDirInput(result.codexOverview.dataDir);
       const validKeys = new Set(result.sessions.map((s) => s.key));
       setSelection((prev) => pruneSelectionState(prev, validKeys));
       setPeekKey((prev) => (prev && validKeys.has(prev) ? prev : null));
@@ -153,19 +178,31 @@ export function App() {
       try {
         const boot = await fetchBootstrap();
         setDemoMode(boot.demoMode);
-        setDataDir(boot.dataDir);
-        setDirInput(boot.dataDir);
-        await loadDirectory(boot.dataDir);
+        const oc = boot.opencodeDir || boot.dataDir;
+        const cc = boot.claudeDir || boot.defaultClaudeDir;
+        const cx = boot.codexDir || boot.defaultCodexDir;
+        setDefaultDirs({
+          opencode: boot.defaultOpencodeDir || boot.defaultDataDir,
+          claude: boot.defaultClaudeDir,
+          codex: boot.defaultCodexDir,
+        });
+        setOpencodeDir(oc);
+        setOpencodeDirInput(oc);
+        setClaudeDir(cc);
+        setClaudeDirInput(cc);
+        setCodexDir(cx);
+        setCodexDirInput(cx);
+        await loadWorkspace({ opencodeDir: oc, claudeDir: cc, codexDir: cx });
       } catch (err) {
         setScanError(err instanceof Error ? err.message : String(err));
         setLoading(false);
       }
     })();
-  }, [loadDirectory]);
+  }, [loadWorkspace]);
 
   // Load peek detail whenever peekKey changes
   useEffect(() => {
-    if (!peekKey || !dataDir) {
+    if (!peekKey || (!opencodeDir && !claudeDir && !codexDir)) {
       setPeekDetail(null);
       setPeekError(null);
       return;
@@ -173,7 +210,7 @@ export function App() {
     let cancelled = false;
     setPeekLoading(true);
     setPeekError(null);
-    fetchSessionDetail(peekKey, dataDir)
+    fetchSessionDetail(peekKey, { opencodeDir, claudeDir, codexDir })
       .then((detail) => {
         if (!cancelled) setPeekDetail(detail);
       })
@@ -188,16 +225,92 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [peekKey, dataDir]);
+  }, [peekKey, opencodeDir, claudeDir, codexDir]);
+
+  const handleSelectAgent = (next: AgentTab) => {
+    setActiveAgent(next);
+    setFilter((prev) => {
+      // Clear project filter if the selected project doesn't exist in the target agent tab
+      let nextProject = prev.project ?? null;
+      if (nextProject && scan && next !== "all") {
+        const existsInTarget = scan.sessions.some(
+          (s) =>
+            s.agent === next &&
+            (s.directory === nextProject || s.projectId === nextProject)
+        );
+        if (!existsInTarget) nextProject = null;
+      }
+      return {
+        ...prev,
+        project: nextProject,
+        sources: [],
+        onlyLegacyDuplicates:
+          next === "opencode" || next === "all"
+            ? prev.onlyLegacyDuplicates
+            : false,
+        roleFilter:
+          next === "claude-code"
+            ? "all"
+            : next === "opencode" && prev.roleFilter === "guardian"
+            ? "all"
+            : prev.roleFilter,
+        archivedFilter: next === "claude-code" ? "all" : prev.archivedFilter,
+      };
+    });
+  };
+
+  const agentScopedSessions = useMemo(() => {
+    if (!scan) return [];
+    if (activeAgent === "all") return scan.sessions;
+    return scan.sessions.filter((s) => s.agent === activeAgent);
+  }, [scan, activeAgent]);
+
+  const scopedProjects = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of agentScopedSessions) {
+      if (s.directory) set.add(s.directory);
+      else if (s.projectId) set.add(s.projectId);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [agentScopedSessions]);
+
+  const effectiveFilter = useMemo<FilterParams>(
+    () => ({
+      ...filter,
+      agents: activeAgent === "all" ? undefined : [activeAgent],
+    }),
+    [filter, activeAgent]
+  );
 
   const filteredSessions = useMemo(() => {
     if (!scan) return [];
-    return filterSessions(scan.sessions, filter);
-  }, [scan, filter]);
+    return filterSessions(scan.sessions, effectiveFilter);
+  }, [scan, effectiveFilter]);
 
   const orderedFilteredKeys = useMemo(
     () => filteredSessions.map((s) => s.key),
     [filteredSessions]
+  );
+
+  const tableFilterKey = useMemo(
+    () =>
+      JSON.stringify([
+        activeAgent,
+        filter.sources,
+        filter.dateMode,
+        filter.dateField,
+        filter.days,
+        filter.dateFrom,
+        filter.dateTo,
+        filter.invertDateRange,
+        filter.project,
+        filter.search,
+        filter.roleFilter,
+        filter.archivedFilter,
+        filter.onlyLegacyDuplicates,
+        filter.minBytes,
+      ]),
+    [activeAgent, filter]
   );
 
   // Track Shift key state for live range-selection preview and text-select prevention
@@ -237,7 +350,9 @@ export function App() {
         target && (target.tagName === "BUTTON" || target.tagName === "A");
 
       if (e.key === "Escape") {
-        if (peekKey) {
+        if (pathsPanelOpen) {
+          setPathsPanelOpen(false);
+        } else if (peekKey) {
           setPeekKey(null);
         } else if (selection.selected.size > 0) {
           setSelection((prev) => clearSelectionState(prev));
@@ -248,7 +363,7 @@ export function App() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
         if (orderedFilteredKeys.length === 0) return;
         e.preventDefault();
-        setSelection((prev) => selectAllKeys(prev, orderedFilteredKeys));
+        setSelection((prev) => selectKeysInView(prev, orderedFilteredKeys));
         return;
       }
 
@@ -297,6 +412,7 @@ export function App() {
   }, [
     deleteOpen,
     maintenanceOpen,
+    pathsPanelOpen,
     peekKey,
     selection,
     orderedFilteredKeys,
@@ -356,17 +472,54 @@ export function App() {
     });
   };
 
+  const handleOpenMaintenance = (agent?: AgentId) => {
+    setMaintenanceAgent(
+      agent ?? (activeAgent === "all" ? "opencode" : activeAgent)
+    );
+    setMaintenanceOpen(true);
+  };
+
   const handleRecheckProcesses = async () => {
     try {
-      const res = await fetchRunningProcesses();
+      const res = await fetchRunningProcesses({ claudeDir });
+      const activeSet = new Set(res.activeClaudeSessionIds);
       setScan((prev) =>
         prev
           ? {
               ...prev,
               overview: {
                 ...prev.overview,
-                runningProcesses: res.runningProcesses,
+                runningProcesses: res.opencodeProcesses,
               },
+              claudeOverview: {
+                ...prev.claudeOverview,
+                runningProcesses: res.claudeProcesses,
+                activeSessionIds: res.activeClaudeSessionIds,
+              },
+              codexOverview: {
+                ...prev.codexOverview,
+                runningProcesses: res.codexProcesses,
+              },
+              agents: {
+                ...prev.agents,
+                opencode: {
+                  ...prev.agents.opencode,
+                  runningCount: res.opencodeProcesses.length,
+                },
+                "claude-code": {
+                  ...prev.agents["claude-code"],
+                  runningCount: res.claudeProcesses.length,
+                },
+                codex: {
+                  ...prev.agents.codex,
+                  runningCount: res.codexProcesses.length,
+                },
+              },
+              sessions: prev.sessions.map((s) =>
+                s.agent === "claude-code"
+                  ? { ...s, isActive: activeSet.has(s.id) }
+                  : s
+              ),
             }
           : prev
       );
@@ -376,9 +529,12 @@ export function App() {
   };
 
   const handleConfirmDelete = async (opts: {
+    mode: DeleteMode;
     includeChildren: boolean;
     createBackup: boolean;
     vacuumAfter: boolean;
+    cleanHistoryJsonl: boolean;
+    cleanVisualizations: boolean;
     forceWhileRunning: boolean;
   }) => {
     setDeleteBusy(true);
@@ -388,40 +544,63 @@ export function App() {
           keys: Array.from(selectedKeys),
           ...opts,
         },
-        dataDir
+        { opencodeDir, claudeDir, codexDir }
       );
       const dbSaved = Math.max(0, res.dbBytesBefore - res.dbBytesAfter);
-      const totalSaved = dbSaved + res.jsonBytesFreed;
+      const totalSaved =
+        dbSaved +
+        res.jsonBytesFreed +
+        (res.claudeBytesFreed ?? 0) +
+        (res.codexBytesFreed ?? 0);
+      const verb = res.mode === "prune_bloat" ? "Pruned bloat from" : "Removed";
       const parts: string[] = [
-        `Removed ${res.deletedKeys.length} session${
+        `${verb} ${res.deletedKeys.length} session${
           res.deletedKeys.length === 1 ? "" : "s"
         }`,
       ];
       if (res.eventsRemoved > 0) {
         parts.push(`${res.eventsRemoved.toLocaleString()} event rows`);
       }
+      if (res.rowsRemoved > 0) {
+        parts.push(`${res.rowsRemoved.toLocaleString()} DB rows`);
+      }
       if (res.filesRemoved > 0) {
-        parts.push(`${res.filesRemoved} JSON files`);
+        parts.push(`${res.filesRemoved.toLocaleString()} files`);
       }
       if (totalSaved > 0) {
         parts.push(`${formatBytes(totalSaved)} freed on disk`);
       }
+      const backupNotes = [
+        res.backupPath,
+        res.claudeBackupPath,
+        res.codexBackupPath,
+      ]
+        .filter(
+          (v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx
+        )
+        .map((p) => `Backup saved to ${p}`);
       setNotice({
         kind: "success",
         title: parts.join(" · "),
-        detail: res.backupPath
-          ? `Backup saved to ${res.backupPath}`
-          : res.vacuumRan
-          ? "SQLite VACUUM completed."
-          : undefined,
+        detail:
+          backupNotes.length > 0
+            ? backupNotes.join(" · ")
+            : res.vacuumRan
+            ? "SQLite VACUUM completed."
+            : res.warnings.length > 0
+            ? res.warnings.join(" · ")
+            : undefined,
       });
       setDeleteOpen(false);
       setSelection((prev) => clearSelectionState(prev));
-      await loadDirectory(dataDir);
+      await loadWorkspace({ opencodeDir, claudeDir, codexDir });
     } catch (err) {
       setNotice({
         kind: "error",
-        title: "Failed to delete sessions",
+        title:
+          opts.mode === "prune_bloat"
+            ? "Failed to prune Claude Code bloat"
+            : "Failed to remove sessions",
         detail: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -438,7 +617,7 @@ export function App() {
     try {
       const res = await postMaintenance(
         { action, createBackup, forceWhileRunning },
-        dataDir
+        { opencodeDir, claudeDir, codexDir }
       );
       setNotice({
         kind: "success",
@@ -449,7 +628,7 @@ export function App() {
           ? `Backup saved to ${res.backupPath}`
           : undefined,
       });
-      await loadDirectory(dataDir);
+      await loadWorkspace({ opencodeDir, claudeDir, codexDir });
     } catch (err) {
       setNotice({
         kind: "error",
@@ -461,10 +640,13 @@ export function App() {
     }
   };
 
-  const handleDeleteBackups = async (names: string[]) => {
+  const handleDeleteBackups = async (names: string[], agent: AgentId) => {
     setBackupsBusy(true);
     try {
-      const res = await postDeleteBackups({ names }, dataDir);
+      const res = await postDeleteBackups(
+        { names, agent },
+        { opencodeDir, claudeDir, codexDir }
+      );
       const count = res.deletedNames.length;
       setNotice({
         kind: "success",
@@ -474,7 +656,7 @@ export function App() {
         detail:
           res.warnings.length > 0 ? res.warnings.join(" · ") : undefined,
       });
-      await loadDirectory(dataDir);
+      await loadWorkspace({ opencodeDir, claudeDir, codexDir });
     } catch (err) {
       setNotice({
         kind: "error",
@@ -495,25 +677,44 @@ export function App() {
     return sum;
   }, [scan, selectedKeys]);
 
-  const runningCount = scan?.overview.runningProcesses.length ?? 0;
+  const opencodeRunningCount = scan?.overview.runningProcesses.length ?? 0;
+  const claudeActiveCount = scan?.claudeOverview.activeSessionIds.length ?? 0;
+  const codexRunningCount = scan?.codexOverview.runningProcesses.length ?? 0;
+  const anyRunning =
+    opencodeRunningCount > 0 || claudeActiveCount > 0 || codexRunningCount > 0;
+
+  const runningSummaryLabel = useMemo(() => {
+    const parts: string[] = [];
+    if (opencodeRunningCount > 0) parts.push(`OpenCode (${opencodeRunningCount})`);
+    if (claudeActiveCount > 0) parts.push(`Claude (${claudeActiveCount})`);
+    if (codexRunningCount > 0) parts.push(`Codex (${codexRunningCount})`);
+    return parts.join(" · ");
+  }, [opencodeRunningCount, claudeActiveCount, codexRunningCount]);
+
+  const activePathPillLabel = useMemo(() => {
+    if (activeAgent === "opencode") return shortenPath(opencodeDir || null);
+    if (activeAgent === "claude-code") return shortenPath(claudeDir || null);
+    if (activeAgent === "codex") return shortenPath(codexDir || null);
+    const availableCount = scan
+      ? Object.values(scan.agents).filter((a) => a.available).length
+      : 3;
+    return `Paths (${availableCount}/3 detected)`;
+  }, [activeAgent, opencodeDir, claudeDir, codexDir, scan]);
 
   return (
     <div className="min-h-screen bg-zinc-50 text-zinc-900 transition-colors duration-200 dark:bg-zinc-950 dark:text-zinc-100">
-      {/* Top Header */}
+      {/* Sleek Single-Row Top Header */}
       <header className="sticky top-0 z-30 border-b border-zinc-200/90 bg-white/85 backdrop-blur-md dark:border-zinc-800/80 dark:bg-zinc-950/85">
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500/20 to-orange-500/10 text-amber-600 ring-1 ring-amber-500/30 dark:from-amber-500/20 dark:to-amber-600/5 dark:text-amber-400 dark:ring-amber-400/25">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500/20 to-indigo-500/15 text-amber-600 ring-1 ring-amber-500/30 dark:from-amber-500/20 dark:to-indigo-500/15 dark:text-amber-400 dark:ring-amber-400/25">
               <Layers className="h-[18px] w-[18px]" strokeWidth={2} />
             </div>
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-[15px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
-                  OpenCode Cleaner
+                  TrajPrune
                 </h1>
-                <span className="rounded-md border border-zinc-200 bg-zinc-100/90 px-1.5 py-0.5 font-mono text-[11px] font-medium text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400">
-                  1.x &amp; 2.x
-                </span>
                 {demoMode && (
                   <span className="rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300">
                     DEMO
@@ -521,47 +722,44 @@ export function App() {
                 )}
               </div>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Inspect, filter, and safely prune Early 1.x JSON, SQLite v1, and
-                SQLite v2 sessions
+                Inspect, filter, and safely prune OpenCode, Claude Code &amp;
+                Codex sessions
               </p>
             </div>
           </div>
 
-          {/* Directory Switcher + Utilities + Status */}
+          {/* Right Utilities: Collapsible Storage Paths + Refresh + Theme + Running Guard */}
           <div className="flex flex-wrap items-center gap-2">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                loadDirectory(dirInput);
-              }}
-              className="flex items-center gap-1.5"
+            <button
+              type="button"
+              onClick={() => setPathsPanelOpen((v) => !v)}
+              aria-expanded={pathsPanelOpen}
+              title="Configure OpenCode, Claude Code, and Codex storage directories"
+              className={`inline-flex h-8.5 items-center gap-1.5 rounded-lg border px-2.5 font-mono text-xs transition active:scale-[0.98] ${
+                pathsPanelOpen
+                  ? "border-amber-400 bg-amber-50 text-amber-900 dark:border-amber-500/50 dark:bg-amber-500/15 dark:text-amber-200"
+                  : "border-zinc-300 bg-white text-zinc-700 shadow-2xs hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:shadow-none dark:hover:bg-zinc-800"
+              }`}
             >
-              <div className="relative flex items-center">
-                <FolderOpen className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
-                <input
-                  type="text"
-                  aria-label="OpenCode data directory"
-                  value={dirInput}
-                  onChange={(e) => setDirInput(e.target.value)}
-                  placeholder="~/.local/share/opencode"
-                  className="h-8.5 w-60 rounded-lg border border-zinc-300 bg-white pl-8 pr-2.5 font-mono text-xs text-zinc-900 shadow-2xs transition focus:border-amber-500/70 focus:ring-2 focus:ring-amber-500/15 focus:outline-none dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:shadow-none dark:focus:border-amber-400/60 sm:w-72"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={loading}
-                className="h-8.5 rounded-lg border border-zinc-300 bg-white px-3 text-[13px] font-medium text-zinc-700 shadow-2xs transition hover:bg-zinc-100 active:scale-[0.98] disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:shadow-none dark:hover:bg-zinc-700"
-              >
-                Load
-              </button>
-            </form>
+              <FolderOpen className="h-3.5 w-3.5 shrink-0 opacity-75" />
+              <span className="max-w-[200px] truncate">
+                {activePathPillLabel}
+              </span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 shrink-0 opacity-60 transition-transform duration-150 ${
+                  pathsPanelOpen ? "rotate-180" : ""
+                }`}
+              />
+            </button>
 
             <button
               type="button"
-              onClick={() => loadDirectory(dataDir)}
+              onClick={() =>
+                loadWorkspace({ opencodeDir, claudeDir, codexDir })
+              }
               disabled={loading}
-              title="Rescan OpenCode storage"
-              aria-label="Rescan OpenCode storage"
+              title="Rescan all agent storage directories"
+              aria-label="Rescan all agent storage directories"
               className="inline-flex h-8.5 w-8.5 items-center justify-center rounded-lg border border-zinc-300 bg-white text-zinc-600 shadow-2xs transition hover:bg-zinc-100 hover:text-zinc-900 active:scale-[0.97] disabled:opacity-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:shadow-none dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
             >
               <RefreshCw
@@ -610,18 +808,18 @@ export function App() {
             <button
               type="button"
               onClick={handleRecheckProcesses}
-              title="Click to re-check running OpenCode processes"
+              title="Click to re-check running OpenCode, Claude Code, and Codex processes"
               className={`inline-flex h-8.5 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition active:scale-[0.98] ${
-                runningCount > 0
+                anyRunning
                   ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100/80 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/15"
                   : "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100/80 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/15"
               }`}
             >
-              {runningCount > 0 ? (
+              {anyRunning ? (
                 <>
                   <span className="h-1.5 w-1.5 rounded-full bg-amber-500 dark:bg-amber-400" />
                   <AlertTriangle className="h-3.5 w-3.5" />
-                  <span>OpenCode running ({runningCount})</span>
+                  <span>{runningSummaryLabel}</span>
                 </>
               ) : (
                 <>
@@ -632,6 +830,135 @@ export function App() {
             </button>
           </div>
         </div>
+
+        {/* Collapsible Storage Paths Configuration Bar */}
+        {pathsPanelOpen && (
+          <div className="animate-occ-slide-down border-t border-zinc-200/90 bg-zinc-50/95 dark:border-zinc-800/80 dark:bg-zinc-900/90">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setPathsPanelOpen(false);
+                loadWorkspace({
+                  opencodeDir: opencodeDirInput,
+                  claudeDir: claudeDirInput,
+                  codexDir: codexDirInput,
+                });
+              }}
+              className="mx-auto max-w-[1600px] px-4 py-3.5 sm:px-5"
+            >
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <label className="block">
+                  <span className="mb-1 flex items-center justify-between text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          scan?.agents.opencode.available
+                            ? "bg-emerald-500"
+                            : "bg-zinc-400"
+                        }`}
+                      />
+                      OpenCode Directory
+                    </span>
+                    <span className="font-mono text-[10px] text-zinc-500">
+                      --opencode-dir
+                    </span>
+                  </span>
+                  <input
+                    type="text"
+                    value={opencodeDirInput}
+                    onChange={(e) => setOpencodeDirInput(e.target.value)}
+                    placeholder="~/.local/share/opencode"
+                    className="h-8.5 w-full rounded-lg border border-zinc-300 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-emerald-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 flex items-center justify-between text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          scan?.agents["claude-code"].available
+                            ? "bg-orange-500"
+                            : "bg-zinc-400"
+                        }`}
+                      />
+                      Claude Code Directory
+                    </span>
+                    <span className="font-mono text-[10px] text-zinc-500">
+                      --claude-dir
+                    </span>
+                  </span>
+                  <input
+                    type="text"
+                    value={claudeDirInput}
+                    onChange={(e) => setClaudeDirInput(e.target.value)}
+                    placeholder="~/.claude"
+                    className="h-8.5 w-full rounded-lg border border-zinc-300 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-orange-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 flex items-center justify-between text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          scan?.agents.codex.available
+                            ? "bg-indigo-500"
+                            : "bg-zinc-400"
+                        }`}
+                      />
+                      Codex Directory
+                    </span>
+                    <span className="font-mono text-[10px] text-zinc-500">
+                      --codex-dir
+                    </span>
+                  </span>
+                  <input
+                    type="text"
+                    value={codexDirInput}
+                    onChange={(e) => setCodexDirInput(e.target.value)}
+                    placeholder="~/.codex"
+                    className="h-8.5 w-full rounded-lg border border-zinc-300 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+                  />
+                </label>
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpencodeDirInput(defaultDirs.opencode);
+                    setClaudeDirInput(defaultDirs.claude);
+                    setCodexDirInput(defaultDirs.codex);
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 text-xs font-medium text-zinc-600 transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Reset defaults
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpencodeDirInput(opencodeDir);
+                    setClaudeDirInput(claudeDir);
+                    setCodexDirInput(codexDir);
+                    setPathsPanelOpen(false);
+                  }}
+                  className="h-8 rounded-lg border border-zinc-300 bg-white px-3 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
+                >
+                  Apply &amp; Rescan
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
       </header>
 
       <main className="mx-auto max-w-[1600px] space-y-4 px-4 py-5 sm:px-5">
@@ -673,7 +1000,7 @@ export function App() {
 
         {scanError && (
           <div className="animate-occ-slide-down rounded-xl border border-rose-300 bg-rose-50 p-4 text-[13px] text-rose-900 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-200">
-            <div className="font-semibold">Unable to scan directory</div>
+            <div className="font-semibold">Unable to scan agent storage</div>
             <div className="mt-1 font-mono text-xs">{scanError}</div>
           </div>
         )}
@@ -682,7 +1009,7 @@ export function App() {
           <div className="animate-occ-fade space-y-4">
             <div className="flex items-center gap-2 text-[13px] font-medium text-zinc-500 dark:text-zinc-400">
               <Loader2 className="h-4 w-4 animate-spin text-amber-500" />
-              <span>Scanning OpenCode 1.x &amp; 2.x storage…</span>
+              <span>Scanning OpenCode, Claude Code &amp; Codex storage…</span>
             </div>
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
               {[0, 1, 2, 3].map((i) => (
@@ -724,11 +1051,128 @@ export function App() {
 
         {scan && (
           <>
+            {/* 4-Tab Agent Switcher */}
+            <div
+              role="tablist"
+              aria-label="Coding agents"
+              className="flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-zinc-200 bg-white p-1 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80 dark:shadow-none">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeAgent === "all"}
+                  onClick={() => handleSelectAgent("all")}
+                  className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-[13px] font-medium transition ${
+                    activeAgent === "all"
+                      ? "bg-zinc-900 text-white shadow-xs dark:bg-zinc-100 dark:text-zinc-950"
+                      : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                  }`}
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                  <span>All Agents</span>
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums ${
+                      activeAgent === "all"
+                        ? "bg-white/15 text-white dark:bg-zinc-900/15 dark:text-zinc-950"
+                        : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
+                    }`}
+                  >
+                    {scan.sessions.length.toLocaleString()}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeAgent === "opencode"}
+                  onClick={() => handleSelectAgent("opencode")}
+                  className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-[13px] font-medium transition ${
+                    activeAgent === "opencode"
+                      ? "bg-emerald-600 text-white shadow-xs dark:bg-emerald-500 dark:text-zinc-950"
+                      : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                  }`}
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  <span>OpenCode</span>
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums ${
+                      activeAgent === "opencode"
+                        ? "bg-white/20 text-white dark:bg-zinc-950/15 dark:text-zinc-950"
+                        : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
+                    }`}
+                  >
+                    {scan.agents.opencode.sessionCount.toLocaleString()} ·{" "}
+                    {formatBytes(scan.agents.opencode.totalBytes)}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeAgent === "claude-code"}
+                  onClick={() => handleSelectAgent("claude-code")}
+                  className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-[13px] font-medium transition ${
+                    activeAgent === "claude-code"
+                      ? "bg-orange-600 text-white shadow-xs dark:bg-orange-500 dark:text-zinc-950"
+                      : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                  }`}
+                >
+                  <Terminal className="h-3.5 w-3.5" />
+                  <span>Claude Code</span>
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums ${
+                      activeAgent === "claude-code"
+                        ? "bg-white/20 text-white dark:bg-zinc-950/15 dark:text-zinc-950"
+                        : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
+                    }`}
+                  >
+                    {scan.agents["claude-code"].sessionCount.toLocaleString()} ·{" "}
+                    {formatBytes(scan.agents["claude-code"].totalBytes)}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeAgent === "codex"}
+                  onClick={() => handleSelectAgent("codex")}
+                  className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-[13px] font-medium transition ${
+                    activeAgent === "codex"
+                      ? "bg-indigo-600 text-white shadow-xs dark:bg-indigo-500 dark:text-white"
+                      : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                  }`}
+                >
+                  <Cpu className="h-3.5 w-3.5" />
+                  <span>Codex</span>
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums ${
+                      activeAgent === "codex"
+                        ? "bg-white/20 text-white"
+                        : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
+                    }`}
+                  >
+                    {scan.agents.codex.sessionCount.toLocaleString()} ·{" "}
+                    {formatBytes(scan.agents.codex.totalBytes)}
+                  </span>
+                </button>
+              </div>
+            </div>
+
             <StorageOverviewCards
+              activeAgent={activeAgent}
               overview={scan.overview}
+              claudeOverview={scan.claudeOverview}
+              codexOverview={scan.codexOverview}
+              agents={scan.agents}
               activeSources={filter.sources ?? []}
+              activeRoleFilter={filter.roleFilter ?? "all"}
+              onSelectAgent={handleSelectAgent}
               onToggleSource={handleToggleOverviewSource}
-              onOpenMaintenance={() => setMaintenanceOpen(true)}
+              onToggleRoleFilter={(role) =>
+                setFilter((prev) => ({ ...prev, roleFilter: role }))
+              }
+              onOpenMaintenance={handleOpenMaintenance}
               onFilterLegacyDuplicates={() =>
                 setFilter((prev) => ({
                   ...prev,
@@ -738,9 +1182,12 @@ export function App() {
             />
 
             <FilterBar
+              activeAgent={activeAgent}
               filter={filter}
-              projects={scan.projects}
+              projects={scopedProjects}
               migratedLegacyCount={scan.overview.migratedLegacyCount}
+              codexGuardianCount={scan.codexOverview.guardianReviewCount}
+              hasCodexJsonl={scan.overview.sources["codex-jsonl"].sessionCount > 0}
               onChange={setFilter}
               onReset={() => setFilter(INITIAL_FILTER)}
             />
@@ -754,7 +1201,8 @@ export function App() {
               <div className={peekKey ? "lg:col-span-7" : ""}>
                 <SessionTable
                   sessions={filteredSessions}
-                  totalCount={scan.sessions.length}
+                  totalCount={agentScopedSessions.length}
+                  filterKey={tableFilterKey}
                   selectedKeys={selectedKeys}
                   selectedBytes={selectedBytes}
                   anchorKey={selection.anchorKey}
@@ -770,7 +1218,12 @@ export function App() {
                   onRowClick={handleRowClick}
                   onSelectAllFiltered={() =>
                     setSelection((prev) =>
-                      selectAllKeys(prev, orderedFilteredKeys)
+                      selectKeysInView(prev, orderedFilteredKeys)
+                    )
+                  }
+                  onUnselectAllFiltered={() =>
+                    setSelection((prev) =>
+                      deselectKeysInView(prev, orderedFilteredKeys)
                     )
                   }
                   onClearSelection={() =>
@@ -795,7 +1248,9 @@ export function App() {
                     detail={peekDetail}
                     loading={peekLoading}
                     error={peekError}
-                    dataDir={dataDir}
+                    dataDir={opencodeDir}
+                    claudeDir={claudeDir}
+                    codexDir={codexDir}
                     selected={selectedKeys.has(peekKey)}
                     onToggleSelect={() =>
                       handleToggleSelect(
@@ -820,7 +1275,8 @@ export function App() {
             open={deleteOpen}
             allSessions={scan.sessions}
             selectedKeys={selectedKeys}
-            runningProcesses={scan.overview.runningProcesses}
+            opencodeRunningProcesses={scan.overview.runningProcesses}
+            codexRunningProcesses={scan.codexOverview.runningProcesses}
             busy={deleteBusy}
             onRecheckProcesses={handleRecheckProcesses}
             onConfirm={handleConfirmDelete}
@@ -828,7 +1284,10 @@ export function App() {
           />
           <MaintenanceModal
             open={maintenanceOpen}
+            initialAgent={maintenanceAgent}
             overview={scan.overview}
+            claudeOverview={scan.claudeOverview}
+            codexOverview={scan.codexOverview}
             busyAction={maintenanceBusy}
             backupsBusy={backupsBusy}
             onRecheckProcesses={handleRecheckProcesses}

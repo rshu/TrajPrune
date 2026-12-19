@@ -1,4 +1,8 @@
-import type { FilterParams, StorageSource } from "../../shared/types.js";
+import type {
+  AgentId,
+  FilterParams,
+  StorageSource,
+} from "../../shared/types.js";
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -58,6 +62,17 @@ export function shortenPath(fullPath: string | null): string {
   return `…/${parts.slice(-2).join("/")}`;
 }
 
+export function agentLabel(agent: AgentId): string {
+  switch (agent) {
+    case "opencode":
+      return "OpenCode";
+    case "claude-code":
+      return "Claude Code";
+    case "codex":
+      return "Codex";
+  }
+}
+
 export function sourceLabel(source: StorageSource): string {
   switch (source) {
     case "json-v1":
@@ -66,6 +81,12 @@ export function sourceLabel(source: StorageSource): string {
       return "1.x SQLite";
     case "sqlite-v2":
       return "2.x SQLite";
+    case "claude-jsonl":
+      return "Claude Code";
+    case "codex-sqlite":
+      return "Codex";
+    case "codex-jsonl":
+      return "Codex JSONL";
   }
 }
 
@@ -77,6 +98,12 @@ export function sourceBadgeClasses(source: StorageSource): string {
       return "bg-sky-50 text-sky-800 border-sky-300 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/30";
     case "sqlite-v2":
       return "bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30";
+    case "claude-jsonl":
+      return "bg-orange-50 text-orange-800 border-orange-300 dark:bg-orange-500/15 dark:text-orange-300 dark:border-orange-500/35";
+    case "codex-sqlite":
+      return "bg-indigo-50 text-indigo-800 border-indigo-300 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/35";
+    case "codex-jsonl":
+      return "bg-cyan-50 text-cyan-800 border-cyan-300 dark:bg-cyan-500/15 dark:text-cyan-300 dark:border-cyan-500/35";
   }
 }
 

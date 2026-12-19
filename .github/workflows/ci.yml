@@ -68,31 +68,56 @@ jobs:
       - name: Build production bundles
         run: bun run build
 
-      - name: Smoke-test CLI & bun:sqlite driver
+      - name: Smoke-test CLI & multi-agent adapters on Bun
         run: |
           bun dist/server/cli.js --version
           bun -e '
             import fs from "node:fs";
             import os from "node:os";
             import path from "node:path";
-            import { createDemoFixture } from "./src/server/fixtures.ts";
+            import { createClaudeDemoFixture, createCodexDemoFixture, createDemoFixture } from "./src/server/fixtures.ts";
             import { scanWorkspace, peekSession, deleteSessions } from "./src/server/scanner.ts";
-            const dir = fs.mkdtempSync(path.join(os.tmpdir(), "occ-ci-bun-"));
+            const root = fs.mkdtempSync(path.join(os.tmpdir(), "ac-ci-bun-"));
+            const ocDir = path.join(root, "opencode");
+            const ccDir = path.join(root, "claude");
+            const cxDir = path.join(root, "codex");
             try {
-              await createDemoFixture(dir);
-              const scan = await scanWorkspace(dir);
-              if (scan.sessions.length !== 12) throw new Error("Expected 12 demo sessions");
-              const detail = await peekSession(dir, "sqlite-v2:ses_2x_recent_auth_101");
-              if (!detail || detail.messages.length < 2) throw new Error("Peek failed on Bun");
-              const res = await deleteSessions(dir, {
+              await createDemoFixture(ocDir);
+              await createClaudeDemoFixture(ccDir);
+              await createCodexDemoFixture(cxDir);
+              const scan = await scanWorkspace(ocDir, ccDir, cxDir);
+              if (scan.agents.opencode.sessionCount !== 12) throw new Error("Expected 12 OpenCode demo sessions");
+              if (scan.agents["claude-code"].sessionCount !== 3) throw new Error("Expected 3 Claude Code demo sessions");
+              if (scan.agents.codex.sessionCount !== 5) throw new Error("Expected 5 Codex demo sessions");
+              const detailOc = await peekSession(ocDir, "sqlite-v2:ses_2x_recent_auth_101", ccDir, cxDir);
+              if (!detailOc || detailOc.messages.length < 2) throw new Error("OpenCode peek failed on Bun");
+              const detailCc = await peekSession(ocDir, "claude-jsonl:11111111-1111-4111-8111-111111111101", ccDir, cxDir);
+              if (!detailCc || detailCc.messages.length < 2) throw new Error("Claude Code peek failed on Bun");
+              const detailCx = await peekSession(ocDir, "codex-sqlite:01a20000-0000-7000-8000-000000000001", ccDir, cxDir);
+              if (!detailCx || detailCx.messages.length < 2) throw new Error("Codex peek failed on Bun");
+              const resOc = await deleteSessions(ocDir, {
                 keys: ["sqlite-v2:ses_2x_dec_rag_102"],
                 createBackup: true,
                 vacuumAfter: true,
                 forceWhileRunning: true,
-              });
-              if (res.deletedBySource["sqlite-v2"] !== 1) throw new Error("Delete failed on Bun");
-              console.log("Bun SQLite smoke check passed:", res.deletedKeys);
+              }, ccDir, cxDir);
+              if (resOc.deletedBySource["sqlite-v2"] !== 1) throw new Error("OpenCode delete failed on Bun");
+              const resCc = await deleteSessions(ocDir, {
+                keys: ["claude-jsonl:11111111-1111-4111-8111-111111111101"],
+                mode: "prune_bloat",
+                createBackup: true,
+              }, ccDir, cxDir);
+              if (resCc.claudeBytesFreed <= 0) throw new Error("Claude bloat prune failed on Bun");
+              const resCx = await deleteSessions(ocDir, {
+                keys: ["codex-sqlite:01a20000-0000-7000-8000-000000000001"],
+                includeChildren: true,
+                createBackup: true,
+                vacuumAfter: true,
+                forceWhileRunning: true,
+              }, ccDir, cxDir);
+              if (resCx.deletedBySource["codex-sqlite"] !== 2) throw new Error("Codex delete failed on Bun");
+              console.log("Bun multi-agent smoke check passed:", resOc.deletedKeys, resCc.deletedKeys, resCx.deletedKeys);
             } finally {
-              fs.rmSync(dir, { recursive: true, force: true });
+              fs.rmSync(root, { recursive: true, force: true });
             }
           '

@@ -1,4 +1,12 @@
-export type StorageSource = "json-v1" | "sqlite-v1" | "sqlite-v2";
+export type AgentId = "opencode" | "claude-code" | "codex";
+
+export type StorageSource =
+  | "json-v1"
+  | "sqlite-v1"
+  | "sqlite-v2"
+  | "claude-jsonl"
+  | "codex-sqlite"
+  | "codex-jsonl";
 
 export type DateFilterMode = "all" | "within_days" | "older_than_days" | "between";
 
@@ -18,22 +26,34 @@ export interface SessionSizeBreakdown {
   parts: number;
   events: number;
   diffs: number;
+  subagents?: number;
+  toolResults?: number;
+  workflows?: number;
+  fileHistory?: number;
+  visualizations?: number;
   total: number;
 }
 
 export interface SessionSummary {
-  /** Composite key `${source}:${id}` so duplicate IDs across 1.x & 2.x can be selected independently. */
+  /** Composite key `${source}:${id}` so duplicate IDs across generations/agents can be selected independently. */
   key: string;
   id: string;
+  agent: AgentId;
   source: StorageSource;
   title: string;
   slug: string | null;
   projectId: string | null;
   directory: string | null;
+  gitBranch?: string | null;
   parentId: string | null;
   parentKey: string | null;
   childKeys: string[];
   isSubagent: boolean;
+  threadKind?: "user" | "subagent" | "guardian_review" | "realtime_voice" | string | null;
+  agentNickname?: string | null;
+  originator?: string | null;
+  isCompressed?: boolean;
+  isActive?: boolean;
   version: string | null;
   model: string | null;
   timeCreated: number;
@@ -42,6 +62,10 @@ export interface SessionSummary {
   messageCount: number;
   partCount: number;
   eventCount: number;
+  subagentFileCount?: number;
+  toolResultFileCount?: number;
+  /** Reclaimable companion bloat (e.g., Claude subagents + tool-results + workflows) removable without deleting the main transcript. */
+  bloatBytes?: number;
   hasDiff: boolean;
   bytes: SessionSizeBreakdown;
   cost: number | null;
@@ -99,6 +123,7 @@ export interface SampleEventEntry {
 export interface SessionDetail {
   summary: SessionSummary;
   messages: PeekMessage[];
+  messagesTruncated?: boolean;
   diffs: PeekDiffEntry[];
   eventBreakdown: EventTypeBreakdown[];
   sampleEvents: SampleEventEntry[];
@@ -116,6 +141,8 @@ export interface SourceStats {
 export interface RunningProcessInfo {
   pid: number;
   command: string;
+  agent?: AgentId;
+  sessionId?: string;
 }
 
 export interface BackupEntry {
@@ -123,6 +150,8 @@ export interface BackupEntry {
   path: string;
   createdAt: number;
   bytes: number;
+  agent?: AgentId;
+  rootName?: string;
 }
 
 export interface StorageOverview {
@@ -151,13 +180,109 @@ export interface StorageOverview {
   scannedAt: number;
 }
 
+export interface ClaudeOverview {
+  dataDir: string;
+  exists: boolean;
+  projectsDirBytes: number;
+  mainJsonlBytes: number;
+  subagentsBytes: number;
+  toolResultsBytes: number;
+  workflowsBytes: number;
+  memoryBytes: number;
+  fileHistoryBytes: number;
+  sessionCount: number;
+  subagentFileCount: number;
+  toolResultFileCount: number;
+  orphanedSessionEnv: {
+    count: number;
+    bytes: number;
+  };
+  orphanedFileHistory: {
+    count: number;
+    bytes: number;
+  };
+  orphanedHistoryLines: {
+    count: number;
+    totalLines: number;
+    fileBytes: number;
+  };
+  auxCacheBytes: {
+    pasteCache: number;
+    shellSnapshots: number;
+    debug: number;
+    total: number;
+  };
+  activeSessionIds: string[];
+  runningProcesses: RunningProcessInfo[];
+  backups: BackupEntry[];
+}
+
+export interface CodexOverview {
+  dataDir: string;
+  exists: boolean;
+  stateDbPath: string | null;
+  stateDbBytes: number;
+  stateDbFreelistBytes: number;
+  threadHistoryDbPath: string | null;
+  threadHistoryDbBytes: number;
+  threadHistoryFreelistBytes: number;
+  logsDbPath: string | null;
+  logsDbBytes: number;
+  queueDbBytes: number;
+  queueDbFreelistBytes: number;
+  turnMetadataDbBytes: number;
+  totalSqliteFreelistBytes: number;
+  sessionsDirBytes: number;
+  archivedSessionsDirBytes: number;
+  visualizationsBytes: number;
+  generatedImagesBytes: number;
+  memoriesBytes: number;
+  worktreesExists: boolean;
+  worktreesCount: number;
+  sessionCount: number;
+  userThreadCount: number;
+  subagentThreadCount: number;
+  guardianReviewCount: number;
+  archivedThreadCount: number;
+  compressedRolloutCount: number;
+  orphanedHistoryThreads: number;
+  orphanedIndexLines: {
+    count: number;
+    totalLines: number;
+    fileBytes: number;
+  };
+  auxCacheBytes: {
+    tmp: number;
+    cache: number;
+    shellSnapshots: number;
+    staleGlobalStateTmp: number;
+    total: number;
+  };
+  runningProcesses: RunningProcessInfo[];
+  backups: BackupEntry[];
+}
+
+export interface AgentSummaryInfo {
+  id: AgentId;
+  label: string;
+  dataDir: string;
+  available: boolean;
+  sessionCount: number;
+  totalBytes: number;
+  runningCount: number;
+}
+
 export interface ScanResponse {
   overview: StorageOverview;
+  claudeOverview: ClaudeOverview;
+  codexOverview: CodexOverview;
+  agents: Record<AgentId, AgentSummaryInfo>;
   sessions: SessionSummary[];
   projects: string[];
 }
 
 export interface FilterParams {
+  agents?: AgentId[];
   sources?: StorageSource[];
   dateMode?: DateFilterMode;
   dateField?: DateField;
@@ -167,7 +292,7 @@ export interface FilterParams {
   invertDateRange?: boolean;
   project?: string | null;
   search?: string;
-  roleFilter?: "all" | "root" | "subagents";
+  roleFilter?: "all" | "root" | "subagents" | "guardian";
   archivedFilter?: "all" | "active" | "archived";
   onlyLegacyDuplicates?: boolean;
   minBytes?: number | null;
@@ -177,24 +302,34 @@ export interface FilterParams {
   nowMs?: number;
 }
 
+export type DeleteMode = "delete" | "prune_bloat";
+
 export interface DeleteRequest {
   keys: string[];
+  mode?: DeleteMode;
   includeChildren?: boolean;
   createBackup?: boolean;
   vacuumAfter?: boolean;
+  cleanHistoryJsonl?: boolean;
+  cleanVisualizations?: boolean;
   forceWhileRunning?: boolean;
 }
 
 export interface DeleteResult {
+  mode: DeleteMode;
   deletedKeys: string[];
   deletedBySource: Record<StorageSource, number>;
   filesRemoved: number;
   rowsRemoved: number;
   eventsRemoved: number;
   backupPath: string | null;
+  claudeBackupPath?: string | null;
+  codexBackupPath?: string | null;
   dbBytesBefore: number;
   dbBytesAfter: number;
   jsonBytesFreed: number;
+  claudeBytesFreed: number;
+  codexBytesFreed: number;
   vacuumRan: boolean;
   warnings: string[];
 }
@@ -203,7 +338,17 @@ export type MaintenanceAction =
   | "vacuum"
   | "purge_orphaned_events"
   | "purge_legacy_json_dir"
-  | "purge_logs";
+  | "purge_logs"
+  | "claude_purge_orphaned_env"
+  | "claude_purge_orphaned_file_history"
+  | "claude_purge_orphaned_history"
+  | "claude_purge_aux_caches"
+  | "claude_prune_all_bloat"
+  | "codex_vacuum_dbs"
+  | "codex_purge_logs"
+  | "codex_purge_orphaned_history_db"
+  | "codex_purge_orphaned_index"
+  | "codex_purge_aux_caches";
 
 export interface MaintenanceRequest {
   action: MaintenanceAction;
@@ -223,12 +368,27 @@ export interface MaintenanceResult {
 
 export interface DeleteBackupsRequest {
   names: string[];
+  agent?: AgentId;
 }
 
 export interface DeleteBackupsResult {
   deletedNames: string[];
   bytesFreed: number;
   warnings: string[];
+}
+
+export function agentForSource(source: StorageSource): AgentId {
+  if (source === "claude-jsonl") return "claude-code";
+  if (source === "codex-sqlite" || source === "codex-jsonl") return "codex";
+  return "opencode";
+}
+
+export function isSafeSessionId(id: string): boolean {
+  if (!id || id.length === 0 || id.length > 256) return false;
+  if (id === "." || id === "..") return false;
+  if (id.includes("/") || id.includes("\\") || id.includes("\0")) return false;
+  if (id.includes("..")) return false;
+  return true;
 }
 
 export function makeSessionKey(source: StorageSource, id: string): string {
@@ -243,8 +403,13 @@ export function parseSessionKey(
   const source = key.slice(0, idx) as StorageSource;
   const id = key.slice(idx + 1);
   if (
-    (source === "json-v1" || source === "sqlite-v1" || source === "sqlite-v2") &&
-    id.length > 0
+    (source === "json-v1" ||
+      source === "sqlite-v1" ||
+      source === "sqlite-v2" ||
+      source === "claude-jsonl" ||
+      source === "codex-sqlite" ||
+      source === "codex-jsonl") &&
+    isSafeSessionId(id)
   ) {
     return { source, id };
   }

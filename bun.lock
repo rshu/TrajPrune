@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "opencode-cleaner",
+      "name": "trajprune",
       "dependencies": {
         "lucide-react": "^0.511.0",
         "react": "^19.1.0",

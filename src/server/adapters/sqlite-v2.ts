@@ -209,6 +209,7 @@ export function scanSqliteV2(
     return {
       key: makeSessionKey("sqlite-v2", id),
       id,
+      agent: "opencode",
       source: "sqlite-v2",
       title,
       slug,
@@ -467,6 +468,7 @@ export function getSqliteV2Summary(
   return {
     key: makeSessionKey("sqlite-v2", id),
     id,
+    agent: "opencode",
     source: "sqlite-v2",
     title,
     slug,

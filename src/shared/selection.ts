@@ -208,6 +208,46 @@ export function selectAllKeys(
   };
 }
 
+/**
+ * Adds all currently visible `orderedKeys` to the selection while preserving
+ * any selections held in other tabs or filters.
+ */
+export function selectKeysInView(
+  state: SelectionState,
+  orderedKeys: string[]
+): SelectionState {
+  const nextSelected = new Set(state.selected);
+  for (const k of orderedKeys) nextSelected.add(k);
+  return {
+    ...state,
+    selected: nextSelected,
+    anchorKey: orderedKeys[0] ?? state.anchorKey,
+    anchorMode: "select",
+    baseSelected: new Set(nextSelected),
+  };
+}
+
+/**
+ * Removes only currently visible `orderedKeys` from the selection while
+ * preserving selections held in other tabs or filters.
+ */
+export function deselectKeysInView(
+  state: SelectionState,
+  orderedKeys: string[]
+): SelectionState {
+  const nextSelected = new Set(state.selected);
+  for (const k of orderedKeys) nextSelected.delete(k);
+  const anchorStillValid =
+    state.anchorKey !== null && nextSelected.has(state.anchorKey);
+  return {
+    ...state,
+    selected: nextSelected,
+    anchorKey: anchorStillValid ? state.anchorKey : null,
+    anchorMode: "deselect",
+    baseSelected: new Set(nextSelected),
+  };
+}
+
 export function clearSelectionState(state: SelectionState): SelectionState {
   return {
     selected: new Set(),

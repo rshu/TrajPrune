@@ -3,11 +3,13 @@ import {
   AlertTriangle,
   Loader2,
   RefreshCw,
+  Scissors,
   ShieldCheck,
   Trash2,
   X,
 } from "lucide-react";
 import type {
+  DeleteMode,
   RunningProcessInfo,
   SessionSummary,
   StorageSource,
@@ -18,13 +20,17 @@ interface Props {
   open: boolean;
   allSessions: SessionSummary[];
   selectedKeys: Set<string>;
-  runningProcesses: RunningProcessInfo[];
+  opencodeRunningProcesses: RunningProcessInfo[];
+  codexRunningProcesses: RunningProcessInfo[];
   busy: boolean;
   onRecheckProcesses: () => void;
   onConfirm: (opts: {
+    mode: DeleteMode;
     includeChildren: boolean;
     createBackup: boolean;
     vacuumAfter: boolean;
+    cleanHistoryJsonl: boolean;
+    cleanVisualizations: boolean;
     forceWhileRunning: boolean;
   }) => void;
   onClose: () => void;
@@ -34,15 +40,19 @@ export function DeleteModal({
   open,
   allSessions,
   selectedKeys,
-  runningProcesses,
+  opencodeRunningProcesses,
+  codexRunningProcesses,
   busy,
   onRecheckProcesses,
   onConfirm,
   onClose,
 }: Props) {
+  const [mode, setMode] = useState<DeleteMode>("delete");
   const [includeChildren, setIncludeChildren] = useState(true);
   const [createBackup, setCreateBackup] = useState(true);
   const [vacuumAfter, setVacuumAfter] = useState(true);
+  const [cleanHistoryJsonl, setCleanHistoryJsonl] = useState(true);
+  const [cleanVisualizations, setCleanVisualizations] = useState(true);
   const [forceWhileRunning, setForceWhileRunning] = useState(false);
 
   const plan = useMemo(() => {
@@ -50,7 +60,7 @@ export function DeleteModal({
     const baseKeys = Array.from(selectedKeys);
     const expanded = new Set<string>(baseKeys);
 
-    if (includeChildren) {
+    if (includeChildren && mode === "delete") {
       const q = [...baseKeys];
       while (q.length > 0) {
         const k = q.pop()!;
@@ -70,21 +80,48 @@ export function DeleteModal({
       "json-v1": { count: 0, bytes: 0 },
       "sqlite-v1": { count: 0, bytes: 0 },
       "sqlite-v2": { count: 0, bytes: 0 },
+      "claude-jsonl": { count: 0, bytes: 0 },
+      "codex-sqlite": { count: 0, bytes: 0 },
+      "codex-jsonl": { count: 0, bytes: 0 },
     };
     let totalBytes = 0;
     let totalEvents = 0;
+    let claudeBloatBytes = 0;
+    let claudeSubagentFiles = 0;
+    let claudeToolResultFiles = 0;
+    let codexMediaBytes = 0;
+    const activeClaudeSessions: SessionSummary[] = [];
 
     for (const k of expanded) {
       const s = byKey.get(k);
       if (!s) continue;
+      const excludedMedia =
+        s.agent === "codex" && !cleanVisualizations
+          ? s.bytes.visualizations ?? 0
+          : 0;
+      const effectiveRowBytes = Math.max(0, s.bytes.total - excludedMedia);
       bySource[s.source].count += 1;
-      bySource[s.source].bytes += s.bytes.total;
-      totalBytes += s.bytes.total;
+      bySource[s.source].bytes += effectiveRowBytes;
+      totalBytes += effectiveRowBytes;
       totalEvents += s.eventCount;
+      if (s.agent === "claude-code") {
+        claudeBloatBytes += s.bloatBytes ?? 0;
+        claudeSubagentFiles += s.subagentFileCount ?? 0;
+        claudeToolResultFiles += s.toolResultFileCount ?? 0;
+        if (s.isActive) activeClaudeSessions.push(s);
+      } else if (s.agent === "codex") {
+        codexMediaBytes += s.bytes.visualizations ?? 0;
+      }
     }
 
-    const hasSqlite =
+    const hasOpencodeSqlite =
       bySource["sqlite-v1"].count > 0 || bySource["sqlite-v2"].count > 0;
+    const hasOpencode = hasOpencodeSqlite || bySource["json-v1"].count > 0;
+    const hasClaude = bySource["claude-jsonl"].count > 0;
+    const hasCodexSqlite = bySource["codex-sqlite"].count > 0;
+    const hasCodex = hasCodexSqlite || bySource["codex-jsonl"].count > 0;
+    const canPruneBloatOnly =
+      hasClaude && !hasOpencode && !hasCodex && claudeBloatBytes > 0;
 
     return {
       totalCount: expanded.size,
@@ -92,9 +129,32 @@ export function DeleteModal({
       bySource,
       totalBytes,
       totalEvents,
-      hasSqlite,
+      hasOpencodeSqlite,
+      hasOpencode,
+      hasClaude,
+      hasCodexSqlite,
+      hasCodex,
+      codexMediaBytes,
+      canPruneBloatOnly,
+      claudeBloatBytes,
+      claudeSubagentFiles,
+      claudeToolResultFiles,
+      activeClaudeSessions,
     };
-  }, [allSessions, selectedKeys, includeChildren]);
+  }, [allSessions, selectedKeys, includeChildren, mode, cleanVisualizations]);
+
+  useEffect(() => {
+    if (!open) {
+      setMode("delete");
+      setForceWhileRunning(false);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!plan.canPruneBloatOnly && mode === "prune_bloat") {
+      setMode("delete");
+    }
+  }, [plan.canPruneBloatOnly, mode]);
 
   useEffect(() => {
     if (!open) return;
@@ -107,7 +167,16 @@ export function DeleteModal({
 
   if (!open) return null;
 
-  const blockedByProcess = runningProcesses.length > 0 && !forceWhileRunning;
+  const opencodeProcessRisk =
+    plan.hasOpencode && opencodeRunningProcesses.length > 0;
+  const activeClaudeRisk = plan.activeClaudeSessions.length > 0;
+  const codexProcessRisk =
+    plan.hasCodexSqlite && codexRunningProcesses.length > 0;
+  const blockedByProcess =
+    (opencodeProcessRisk || activeClaudeRisk || codexProcessRisk) &&
+    !forceWhileRunning;
+
+  const isPruneMode = mode === "prune_bloat";
 
   return (
     <div
@@ -122,14 +191,26 @@ export function DeleteModal({
       <div className="animate-occ-modal w-full max-w-lg rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
         <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-4 dark:border-zinc-800">
           <div className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-rose-100 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400">
-              <Trash2 className="h-4 w-4" />
+            <span
+              className={`flex h-8 w-8 items-center justify-center rounded-lg ${
+                isPruneMode
+                  ? "bg-orange-100 text-orange-600 dark:bg-orange-500/15 dark:text-orange-400"
+                  : "bg-rose-100 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400"
+              }`}
+            >
+              {isPruneMode ? (
+                <Scissors className="h-4 w-4" />
+              ) : (
+                <Trash2 className="h-4 w-4" />
+              )}
             </span>
             <h3
               id="delete-modal-title"
               className="text-[15px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50"
             >
-              Confirm Session Removal
+              {isPruneMode
+                ? "Prune Claude Code Bloat"
+                : "Confirm Session Cleanup"}
             </h3>
           </div>
           <button
@@ -144,22 +225,101 @@ export function DeleteModal({
         </div>
 
         <div className="space-y-4 px-5 py-4 text-[13px]">
-          {/* Running OpenCode warning */}
-          {runningProcesses.length > 0 && (
+          {/* Claude Code Cleanup Mode Switcher */}
+          {plan.canPruneBloatOnly && (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setMode("delete")}
+                className={`flex flex-col items-start rounded-xl border p-3 text-left transition ${
+                  mode === "delete"
+                    ? "border-rose-400 bg-rose-50/90 ring-2 ring-rose-400/20 dark:border-rose-500/60 dark:bg-rose-500/10"
+                    : "border-zinc-200 bg-zinc-50/70 hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700"
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                  <Trash2 className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
+                  Delete completely
+                </span>
+                <span className="mt-1 text-[11px] leading-snug text-zinc-500 dark:text-zinc-400">
+                  Remove transcripts, subagents &amp; companion files (~
+                  {formatBytes(plan.totalBytes)})
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMode("prune_bloat")}
+                className={`flex flex-col items-start rounded-xl border p-3 text-left transition ${
+                  mode === "prune_bloat"
+                    ? "border-orange-400 bg-orange-50/90 ring-2 ring-orange-400/20 dark:border-orange-500/60 dark:bg-orange-500/10"
+                    : "border-zinc-200 bg-zinc-50/70 hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700"
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                  <Scissors className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
+                  Prune bloat only
+                </span>
+                <span className="mt-1 text-[11px] leading-snug text-zinc-500 dark:text-zinc-400">
+                  Keep main <code className="font-mono">.jsonl</code>; free
+                  subagents &amp; tool dumps (~
+                  {formatBytes(plan.claudeBloatBytes)})
+                </span>
+              </button>
+            </div>
+          )}
+
+          {/* Scoped running process / active session warning */}
+          {(opencodeProcessRisk || activeClaudeRisk || codexProcessRisk) && (
             <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-start gap-2">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                  <div>
-                    <div className="font-semibold">
-                      OpenCode is currently running ({runningProcesses.length}{" "}
-                      process{runningProcesses.length > 1 ? "es" : ""})
-                    </div>
-                    <p className="mt-0.5 text-xs leading-relaxed text-amber-800/85 dark:text-amber-200/80">
-                      Close OpenCode before deleting or vacuuming{" "}
-                      <code className="font-mono">opencode.db</code> to avoid
-                      SQLite lock conflicts.
-                    </p>
+                  <div className="space-y-1.5">
+                    {opencodeProcessRisk && (
+                      <div>
+                        <div className="font-semibold">
+                          OpenCode is running ({opencodeRunningProcesses.length}{" "}
+                          process{opencodeRunningProcesses.length > 1 ? "es" : ""})
+                        </div>
+                        <p className="mt-0.5 text-xs leading-relaxed text-amber-800/85 dark:text-amber-200/80">
+                          Close OpenCode before modifying{" "}
+                          <code className="font-mono">opencode.db</code>.
+                        </p>
+                      </div>
+                    )}
+                    {codexProcessRisk && (
+                      <div>
+                        <div className="font-semibold">
+                          Codex is running ({codexRunningProcesses.length}{" "}
+                          process{codexRunningProcesses.length > 1 ? "es" : ""})
+                        </div>
+                        <p className="mt-0.5 text-xs leading-relaxed text-amber-800/85 dark:text-amber-200/80">
+                          Close Codex app-server / CLI before modifying{" "}
+                          <code className="font-mono">state_*.sqlite</code> to
+                          avoid SQLite locks.
+                        </p>
+                      </div>
+                    )}
+                    {activeClaudeRisk && (
+                      <div>
+                        <div className="font-semibold">
+                          {plan.activeClaudeSessions.length} selected Claude
+                          Code session
+                          {plan.activeClaudeSessions.length > 1 ? "s are" : " is"}{" "}
+                          live
+                        </div>
+                        <p className="mt-0.5 text-xs leading-relaxed text-amber-800/85 dark:text-amber-200/80">
+                          Active session lock detected for{" "}
+                          <code className="font-mono">
+                            {plan.activeClaudeSessions
+                              .map((s) => s.id.slice(0, 8))
+                              .join(", ")}
+                          </code>
+                          .
+                        </p>
+                      </div>
+                    )}
                   </div>
                 </div>
                 <button
@@ -178,7 +338,7 @@ export function DeleteModal({
                   onChange={(e) => setForceWhileRunning(e.target.checked)}
                   className="accent-amber-500"
                 />
-                Proceed anyway (not recommended while OpenCode is writing)
+                Proceed anyway (not recommended while an agent is writing)
               </label>
             </div>
           )}
@@ -187,39 +347,72 @@ export function DeleteModal({
           <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/70">
             <div className="flex items-baseline justify-between">
               <span className="text-zinc-600 dark:text-zinc-400">
-                Total sessions to remove
+                {isPruneMode
+                  ? "Sessions to prune bloat from"
+                  : "Total sessions to remove"}
               </span>
               <span className="font-mono text-base font-semibold tabular-nums text-zinc-900 dark:text-zinc-50">
                 {plan.totalCount.toLocaleString()}{" "}
                 <span className="text-xs font-normal text-zinc-500 dark:text-zinc-400">
-                  (~{formatBytes(plan.totalBytes)})
+                  (~
+                  {formatBytes(
+                    isPruneMode ? plan.claudeBloatBytes : plan.totalBytes
+                  )}
+                  )
                 </span>
               </span>
             </div>
 
             <div className="mt-2.5 space-y-1.5 border-t border-zinc-200 pt-2.5 font-mono text-xs tabular-nums dark:border-zinc-800/80">
-              {(["json-v1", "sqlite-v1", "sqlite-v2"] as StorageSource[]).map(
-                (src) => {
-                  const row = plan.bySource[src];
-                  if (row.count === 0) return null;
-                  return (
-                    <div
-                      key={src}
-                      className="flex items-center justify-between text-zinc-700 dark:text-zinc-300"
-                    >
-                      <span>{sourceLabel(src)}</span>
-                      <span>
-                        {row.count.toLocaleString()} session
-                        {row.count > 1 ? "s" : ""} · {formatBytes(row.bytes)}
-                      </span>
-                    </div>
-                  );
-                }
-              )}
-              {plan.totalEvents > 0 && (
+              {(
+                [
+                  "json-v1",
+                  "sqlite-v1",
+                  "sqlite-v2",
+                  "claude-jsonl",
+                  "codex-sqlite",
+                  "codex-jsonl",
+                ] as StorageSource[]
+              ).map((src) => {
+                const row = plan.bySource[src];
+                if (row.count === 0) return null;
+                return (
+                  <div
+                    key={src}
+                    className="flex items-center justify-between text-zinc-700 dark:text-zinc-300"
+                  >
+                    <span>{sourceLabel(src)}</span>
+                    <span>
+                      {row.count.toLocaleString()} session
+                      {row.count > 1 ? "s" : ""} ·{" "}
+                      {formatBytes(
+                        isPruneMode && src === "claude-jsonl"
+                          ? plan.claudeBloatBytes
+                          : row.bytes
+                      )}
+                    </span>
+                  </div>
+                );
+              })}
+              {plan.totalEvents > 0 && !isPruneMode && (
                 <div className="flex items-center justify-between text-amber-700 dark:text-amber-300/90">
                   <span>Associated 2.x event rows</span>
                   <span>{plan.totalEvents.toLocaleString()} rows</span>
+                </div>
+              )}
+              {plan.hasClaude && plan.claudeBloatBytes > 0 && (
+                <div className="flex items-center justify-between text-orange-700 dark:text-orange-300/90">
+                  <span>Claude subagents &amp; tool dumps</span>
+                  <span>
+                    {plan.claudeSubagentFiles.toLocaleString()} subagents ·{" "}
+                    {plan.claudeToolResultFiles.toLocaleString()} dumps
+                  </span>
+                </div>
+              )}
+              {plan.hasCodex && plan.codexMediaBytes > 0 && !isPruneMode && (
+                <div className="flex items-center justify-between text-indigo-700 dark:text-indigo-300/90">
+                  <span>Codex visualizations &amp; images</span>
+                  <span>{formatBytes(plan.codexMediaBytes)}</span>
                 </div>
               )}
             </div>
@@ -227,28 +420,79 @@ export function DeleteModal({
 
           {/* Options */}
           <div className="space-y-3">
-            <label className="flex cursor-pointer items-start gap-2.5">
-              <input
-                type="checkbox"
-                checked={includeChildren}
-                onChange={(e) => setIncludeChildren(e.target.checked)}
-                className="mt-1 accent-amber-500"
-              />
-              <div>
-                <div className="font-medium text-zinc-800 dark:text-zinc-200">
-                  Include child subagent sessions
-                  {plan.extraChildCount > 0 && (
-                    <span className="ml-1.5 rounded-md bg-amber-100 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-amber-800 dark:bg-zinc-800 dark:text-amber-300">
-                      +{plan.extraChildCount.toLocaleString()} additional
-                    </span>
-                  )}
+            {(plan.hasOpencode || plan.hasCodex) && !isPruneMode && (
+              <label className="flex cursor-pointer items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={includeChildren}
+                  onChange={(e) => setIncludeChildren(e.target.checked)}
+                  className="mt-1 accent-amber-500"
+                />
+                <div>
+                  <div className="font-medium text-zinc-800 dark:text-zinc-200">
+                    Include child subagent sessions
+                    {plan.extraChildCount > 0 && (
+                      <span className="ml-1.5 rounded-md bg-amber-100 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-amber-800 dark:bg-zinc-800 dark:text-amber-300">
+                        +{plan.extraChildCount.toLocaleString()} additional
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-0.5 text-xs text-zinc-500">
+                    Automatically cleans up descendant subagents spawned under
+                    selected parent sessions.
+                  </div>
                 </div>
-                <div className="mt-0.5 text-xs text-zinc-500">
-                  Automatically cleans up descendant subagent sessions spawned
-                  under selected parents.
+              </label>
+            )}
+
+            {plan.hasCodex && plan.codexMediaBytes > 0 && !isPruneMode && (
+              <label className="flex cursor-pointer items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={cleanVisualizations}
+                  onChange={(e) => setCleanVisualizations(e.target.checked)}
+                  className="mt-1 accent-indigo-500"
+                />
+                <div>
+                  <div className="font-medium text-zinc-800 dark:text-zinc-200">
+                    Also remove per-thread{" "}
+                    <code className="font-mono text-xs">visualizations/</code>{" "}
+                    &amp;{" "}
+                    <code className="font-mono text-xs">generated_images/</code>
+                  </div>
+                  <div className="mt-0.5 text-xs text-zinc-500">
+                    Frees an additional{" "}
+                    <span className="font-mono tabular-nums">
+                      {formatBytes(plan.codexMediaBytes)}
+                    </span>{" "}
+                    of thread artifacts. <code className="font-mono">memories/</code>{" "}
+                    and <code className="font-mono">worktrees/</code> are never
+                    touched.
+                  </div>
                 </div>
-              </div>
-            </label>
+              </label>
+            )}
+
+            {(plan.hasClaude || plan.hasCodex) && !isPruneMode && (
+              <label className="flex cursor-pointer items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={cleanHistoryJsonl}
+                  onChange={(e) => setCleanHistoryJsonl(e.target.checked)}
+                  className="mt-1 accent-orange-500"
+                />
+                <div>
+                  <div className="font-medium text-zinc-800 dark:text-zinc-200">
+                    Also remove matching entries from{" "}
+                    <code className="font-mono text-xs">history.jsonl</code>
+                  </div>
+                  <div className="mt-0.5 text-xs text-zinc-500">
+                    Removes deleted session prompts from global prompt history.
+                    Project &amp; user memory folders are always preserved.
+                  </div>
+                </div>
+              </label>
+            )}
 
             <label className="flex cursor-pointer items-start gap-2.5">
               <input
@@ -263,14 +507,14 @@ export function DeleteModal({
                   Create automatic safety backup first
                 </div>
                 <div className="mt-0.5 text-xs text-zinc-500">
-                  Snapshots <code className="font-mono">opencode.db</code> and
-                  removed JSON files into{" "}
-                  <code className="font-mono">.opencode-cleaner-backups/</code>.
+                  Snapshots affected files into{" "}
+                  <code className="font-mono">.trajprune-backups/</code>{" "}
+                  before removal.
                 </div>
               </div>
             </label>
 
-            {plan.hasSqlite && (
+            {(plan.hasOpencodeSqlite || plan.hasCodexSqlite) && !isPruneMode && (
               <label className="flex cursor-pointer items-start gap-2.5">
                 <input
                   type="checkbox"
@@ -283,8 +527,7 @@ export function DeleteModal({
                     Run SQLite WAL checkpoint &amp; VACUUM afterward
                   </div>
                   <div className="mt-0.5 text-xs text-zinc-500">
-                    Shrinks <code className="font-mono">opencode.db</code> on
-                    disk immediately after deleting rows.
+                    Reclaims deleted SQLite space on disk immediately.
                   </div>
                 </div>
               </label>
@@ -306,21 +549,33 @@ export function DeleteModal({
             disabled={busy || blockedByProcess || plan.totalCount === 0}
             onClick={() =>
               onConfirm({
+                mode,
                 includeChildren,
                 createBackup,
                 vacuumAfter,
+                cleanHistoryJsonl,
+                cleanVisualizations,
                 forceWhileRunning,
               })
             }
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-rose-600 px-4 text-[13px] font-semibold tabular-nums text-white shadow-xs transition hover:bg-rose-500 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400 disabled:shadow-none dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500"
+            className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-4 text-[13px] font-semibold tabular-nums text-white shadow-xs transition active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400 disabled:shadow-none dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 ${
+              isPruneMode
+                ? "bg-orange-600 hover:bg-orange-500"
+                : "bg-rose-600 hover:bg-rose-500"
+            }`}
           >
             {busy ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : isPruneMode ? (
+              <Scissors className="h-3.5 w-3.5" />
             ) : (
               <Trash2 className="h-3.5 w-3.5" />
             )}
-            Delete {plan.totalCount.toLocaleString()} session
-            {plan.totalCount === 1 ? "" : "s"}
+            {isPruneMode
+              ? `Prune bloat (${formatBytes(plan.claudeBloatBytes)})`
+              : `Delete ${plan.totalCount.toLocaleString()} session${
+                  plan.totalCount === 1 ? "" : "s"
+                }`}
           </button>
         </div>
       </div>

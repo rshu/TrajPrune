@@ -2,6 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   parseSessionKey,
+  type AgentId,
+  type AgentSummaryInfo,
+  type ClaudeOverview,
+  type DeleteMode,
   type DeleteRequest,
   type DeleteResult,
   type MaintenanceRequest,
@@ -12,6 +16,19 @@ import {
   type SourceStats,
   type StorageSource,
 } from "../shared/types.js";
+import {
+  deleteClaudeSessions,
+  peekClaudeSession,
+  runClaudeMaintenance,
+  scanClaudeCode,
+} from "./adapters/claude-code.js";
+import {
+  deleteCodexSessions,
+  emptyCodexOverview,
+  peekCodexSession,
+  runCodexMaintenance,
+  scanCodex,
+} from "./adapters/codex.js";
 import {
   deleteJsonV1Sessions,
   getJsonV1Summary,
@@ -39,6 +56,7 @@ import {
   detectRunningOpencode,
   getDbFileStats,
   getDirectoryBytes,
+  getDirectoryBytesCached,
   getFileSizeSafe,
   listBackups,
   resolveDbPath,
@@ -46,15 +64,40 @@ import {
 } from "./safety.js";
 import { getTableColumns, listTables, openSqlite } from "./sqlite-driver.js";
 
+function emptyClaudeOverview(claudeDir?: string | null): ClaudeOverview {
+  return {
+    dataDir: claudeDir ? path.resolve(claudeDir) : "",
+    exists: false,
+    projectsDirBytes: 0,
+    mainJsonlBytes: 0,
+    subagentsBytes: 0,
+    toolResultsBytes: 0,
+    workflowsBytes: 0,
+    memoryBytes: 0,
+    fileHistoryBytes: 0,
+    sessionCount: 0,
+    subagentFileCount: 0,
+    toolResultFileCount: 0,
+    orphanedSessionEnv: { count: 0, bytes: 0 },
+    orphanedFileHistory: { count: 0, bytes: 0 },
+    orphanedHistoryLines: { count: 0, totalLines: 0, fileBytes: 0 },
+    auxCacheBytes: { pasteCache: 0, shellSnapshots: 0, debug: 0, total: 0 },
+    activeSessionIds: [],
+    runningProcesses: [],
+    backups: [],
+  };
+}
+
 function enrichRelationshipsAndDuplicates(sessions: SessionSummary[]): void {
   const byKey = new Map<string, SessionSummary>();
-  const byId = new Map<string, SessionSummary[]>();
+  const byAgentAndId = new Map<string, SessionSummary[]>();
 
   for (const s of sessions) {
     byKey.set(s.key, s);
-    const list = byId.get(s.id) ?? [];
+    const groupKey = `${s.agent}:${s.id}`;
+    const list = byAgentAndId.get(groupKey) ?? [];
     list.push(s);
-    byId.set(s.id, list);
+    byAgentAndId.set(groupKey, list);
   }
 
   // Link direct children within the same storage source
@@ -67,20 +110,26 @@ function enrichRelationshipsAndDuplicates(sessions: SessionSummary[]): void {
     }
   }
 
-  // Flag duplicates across 1.x JSON, 1.x SQLite, and 2.x SQLite
-  for (const group of byId.values()) {
+  // Flag duplicates across OpenCode 1.x JSON, 1.x SQLite, and 2.x SQLite
+  for (const group of byAgentAndId.values()) {
     if (group.length <= 1) continue;
     for (const s of group) {
       s.duplicateInSources = group
         .filter((other) => other.source !== s.source)
         .map((other) => other.source);
       s.isMigratedLegacy =
-        s.source !== "sqlite-v2" && s.duplicateInSources.includes("sqlite-v2");
+        s.agent === "opencode" &&
+        s.source !== "sqlite-v2" &&
+        s.duplicateInSources.includes("sqlite-v2");
     }
   }
 }
 
-export async function scanWorkspace(dataDir: string): Promise<ScanResponse> {
+export async function scanWorkspace(
+  dataDir: string,
+  claudeDir?: string | null,
+  codexDir?: string | null
+): Promise<ScanResponse> {
   const resolvedDir = path.resolve(dataDir);
   const dbPath = resolveDbPath(resolvedDir);
   const jsonStoragePath = path.join(resolvedDir, "storage");
@@ -110,10 +159,31 @@ export async function scanWorkspace(dataDir: string): Promise<ScanResponse> {
     }
   }
 
-  const sessions = [
+  const claudeResult =
+    claudeDir && claudeDir.trim().length > 0
+      ? scanClaudeCode(claudeDir)
+      : {
+          overview: emptyClaudeOverview(claudeDir),
+          sessions: [] as SessionSummary[],
+        };
+
+  const codexResult =
+    codexDir && codexDir.trim().length > 0
+      ? await scanCodex(codexDir)
+      : {
+          overview: emptyCodexOverview(codexDir),
+          sessions: [] as SessionSummary[],
+        };
+
+  const opencodeSessions = [
     ...v2Result.sessions,
     ...v1Result.sessions,
     ...jsonResult.sessions,
+  ];
+  const sessions = [
+    ...opencodeSessions,
+    ...claudeResult.sessions,
+    ...codexResult.sessions,
   ];
   enrichRelationshipsAndDuplicates(sessions);
 
@@ -122,6 +192,19 @@ export async function scanWorkspace(dataDir: string): Promise<ScanResponse> {
 
   const dbStats = await getDbFileStats(dbPath);
   const jsonStorageExists = fs.existsSync(jsonStoragePath);
+  const jsonStorageBytes = jsonStorageExists
+    ? getDirectoryBytes(jsonStoragePath)
+    : 0;
+  const logDirBytes = getDirectoryBytes(path.join(resolvedDir, "log"));
+  const snapshotDirBytes = getDirectoryBytesCached(
+    path.join(resolvedDir, "snapshot"),
+    60_000
+  );
+  const toolOutputDirBytes = getDirectoryBytesCached(
+    path.join(resolvedDir, "tool-output"),
+    60_000
+  );
+  const opencodeRunning = detectRunningOpencode();
 
   const summarize = (
     available: boolean,
@@ -130,7 +213,10 @@ export async function scanWorkspace(dataDir: string): Promise<ScanResponse> {
     available,
     sessionCount: list.length,
     estimatedBytes: list.reduce((sum, s) => sum + s.bytes.total, 0),
-    eventBytes: list.reduce((sum, s) => sum + s.bytes.events, 0),
+    eventBytes: list.reduce(
+      (sum, s) => sum + s.bytes.events + (s.bloatBytes ?? 0),
+      0
+    ),
   });
 
   const projectSet = new Set<string>();
@@ -139,7 +225,69 @@ export async function scanWorkspace(dataDir: string): Promise<ScanResponse> {
     else if (s.projectId) projectSet.add(s.projectId);
   }
 
-  const migratedLegacyCount = sessions.filter((s) => s.isMigratedLegacy).length;
+  const migratedLegacyCount = opencodeSessions.filter(
+    (s) => s.isMigratedLegacy
+  ).length;
+
+  const claudeOv = claudeResult.overview;
+  const claudeTotalDiskBytes =
+    claudeOv.projectsDirBytes +
+    claudeOv.fileHistoryBytes +
+    claudeOv.orphanedSessionEnv.bytes +
+    claudeOv.orphanedHistoryLines.fileBytes +
+    claudeOv.auxCacheBytes.total;
+
+  const codexOv = codexResult.overview;
+  const codexSqliteSessions = codexResult.sessions.filter(
+    (s) => s.source === "codex-sqlite"
+  );
+  const codexJsonlSessions = codexResult.sessions.filter(
+    (s) => s.source === "codex-jsonl"
+  );
+  const codexTotalDiskBytes =
+    codexOv.sessionsDirBytes +
+    codexOv.archivedSessionsDirBytes +
+    codexOv.stateDbBytes +
+    codexOv.threadHistoryDbBytes +
+    codexOv.logsDbBytes +
+    codexOv.queueDbBytes +
+    codexOv.turnMetadataDbBytes +
+    codexOv.visualizationsBytes +
+    codexOv.generatedImagesBytes +
+    codexOv.auxCacheBytes.total;
+
+  const opencodeTotalDiskBytes =
+    dbStats.fileBytes + dbStats.walBytes + jsonStorageBytes + logDirBytes;
+
+  const agents: Record<AgentId, AgentSummaryInfo> = {
+    opencode: {
+      id: "opencode",
+      label: "OpenCode",
+      dataDir: resolvedDir,
+      available: dbStats.exists || jsonStorageExists,
+      sessionCount: opencodeSessions.length,
+      totalBytes: opencodeTotalDiskBytes,
+      runningCount: opencodeRunning.length,
+    },
+    "claude-code": {
+      id: "claude-code",
+      label: "Claude Code",
+      dataDir: claudeOv.dataDir,
+      available: claudeOv.exists,
+      sessionCount: claudeOv.sessionCount,
+      totalBytes: claudeTotalDiskBytes,
+      runningCount: claudeOv.runningProcesses.length,
+    },
+    codex: {
+      id: "codex",
+      label: "Codex",
+      dataDir: codexOv.dataDir,
+      available: codexOv.exists,
+      sessionCount: codexOv.sessionCount,
+      totalBytes: codexTotalDiskBytes,
+      runningCount: codexOv.runningProcesses.length,
+    },
+  };
 
   return {
     overview: {
@@ -151,26 +299,34 @@ export async function scanWorkspace(dataDir: string): Promise<ScanResponse> {
       dbFreelistBytes: dbStats.freelistBytes,
       jsonStoragePath,
       jsonStorageExists,
-      jsonStorageBytes: jsonStorageExists
-        ? getDirectoryBytes(jsonStoragePath)
-        : 0,
-      logDirBytes: getDirectoryBytes(path.join(resolvedDir, "log")),
-      snapshotDirBytes: getDirectoryBytes(path.join(resolvedDir, "snapshot")),
-      toolOutputDirBytes: getDirectoryBytes(
-        path.join(resolvedDir, "tool-output")
-      ),
+      jsonStorageBytes,
+      logDirBytes,
+      snapshotDirBytes,
+      toolOutputDirBytes,
       sources: {
         "json-v1": summarize(jsonResult.available, jsonResult.sessions),
         "sqlite-v1": summarize(v1Result.available, v1Result.sessions),
         "sqlite-v2": summarize(v2Result.available, v2Result.sessions),
+        "claude-jsonl": summarize(claudeOv.exists, claudeResult.sessions),
+        "codex-sqlite": summarize(
+          Boolean(codexOv.stateDbPath),
+          codexSqliteSessions
+        ),
+        "codex-jsonl": summarize(
+          codexJsonlSessions.length > 0,
+          codexJsonlSessions
+        ),
       },
       orphanedEvents,
       migratedLegacyCount,
       tablesPresent,
-      runningProcesses: detectRunningOpencode(),
-      backups: listBackups(resolvedDir),
+      runningProcesses: opencodeRunning,
+      backups: listBackups(resolvedDir, "opencode"),
       scannedAt: Date.now(),
     },
+    claudeOverview: claudeOv,
+    codexOverview: codexOv,
+    agents,
     sessions,
     projects: Array.from(projectSet).sort((a, b) => a.localeCompare(b)),
   };
@@ -178,10 +334,22 @@ export async function scanWorkspace(dataDir: string): Promise<ScanResponse> {
 
 export async function peekSession(
   dataDir: string,
-  key: string
+  key: string,
+  claudeDir?: string | null,
+  codexDir?: string | null
 ): Promise<SessionDetail | null> {
   const parsed = parseSessionKey(key);
   if (!parsed) return null;
+
+  if (parsed.source === "claude-jsonl") {
+    if (!claudeDir || claudeDir.trim().length === 0) return null;
+    return peekClaudeSession(claudeDir, parsed.id);
+  }
+
+  if (parsed.source === "codex-sqlite" || parsed.source === "codex-jsonl") {
+    if (!codexDir || codexDir.trim().length === 0) return null;
+    return peekCodexSession(codexDir, parsed.id);
+  }
 
   const resolvedDir = path.resolve(dataDir);
   const dbPath = resolveDbPath(resolvedDir);
@@ -270,6 +438,9 @@ async function expandWithDescendantsFast(
     "json-v1": [],
     "sqlite-v1": [],
     "sqlite-v2": [],
+    "claude-jsonl": [],
+    "codex-sqlite": [],
+    "codex-jsonl": [],
   };
 
   for (const key of initialKeys) {
@@ -346,27 +517,27 @@ async function expandWithDescendantsFast(
 
 export async function deleteSessions(
   dataDir: string,
-  req: DeleteRequest
+  req: DeleteRequest,
+  claudeDir?: string | null,
+  codexDir?: string | null
 ): Promise<DeleteResult> {
   const resolvedDir = path.resolve(dataDir);
   const dbPath = resolveDbPath(resolvedDir);
+  const mode: DeleteMode = req.mode ?? "delete";
   const warnings: string[] = [];
 
-  const running = detectRunningOpencode();
-  if (running.length > 0 && !req.forceWhileRunning) {
-    throw new Error(
-      `OpenCode appears to be running (PID ${running.map((p) => p.pid).join(", ")}). Close OpenCode before deleting sessions, or enable force override.`
-    );
-  }
-
-  const keysToDelete = req.includeChildren
-    ? await expandWithDescendantsFast(resolvedDir, dbPath, req.keys)
-    : Array.from(new Set(req.keys));
+  const keysToDelete =
+    req.includeChildren && mode === "delete"
+      ? await expandWithDescendantsFast(resolvedDir, dbPath, req.keys)
+      : Array.from(new Set(req.keys));
 
   const bySource: Record<StorageSource, string[]> = {
     "json-v1": [],
     "sqlite-v1": [],
     "sqlite-v2": [],
+    "claude-jsonl": [],
+    "codex-sqlite": [],
+    "codex-jsonl": [],
   };
 
   for (const key of keysToDelete) {
@@ -378,21 +549,62 @@ export async function deleteSessions(
     bySource[parsed.source].push(parsed.id);
   }
 
-  const hasSqliteWork =
+  let hasSqliteWork =
     bySource["sqlite-v1"].length > 0 || bySource["sqlite-v2"].length > 0;
-  const hasJsonWork = bySource["json-v1"].length > 0;
+  let hasJsonWork = bySource["json-v1"].length > 0;
+  const hasClaudeWork = bySource["claude-jsonl"].length > 0;
+  let hasCodexWork =
+    bySource["codex-sqlite"].length > 0 || bySource["codex-jsonl"].length > 0;
 
-  if (!hasSqliteWork && !hasJsonWork) {
+  if (mode === "prune_bloat" && (hasSqliteWork || hasJsonWork || hasCodexWork)) {
+    warnings.push(
+      "Subagent/tool-result bloat pruning applies only to Claude Code sessions; other agent sessions were skipped."
+    );
+    bySource["json-v1"] = [];
+    bySource["sqlite-v1"] = [];
+    bySource["sqlite-v2"] = [];
+    bySource["codex-sqlite"] = [];
+    bySource["codex-jsonl"] = [];
+    hasSqliteWork = false;
+    hasJsonWork = false;
+    hasCodexWork = false;
+  }
+
+  // Only enforce the OpenCode running-process guard when actually mutating OpenCode data
+  if (hasSqliteWork || hasJsonWork) {
+    const running = detectRunningOpencode();
+    if (running.length > 0 && !req.forceWhileRunning) {
+      throw new Error(
+        `OpenCode appears to be running (PID ${running
+          .map((p) => p.pid)
+          .join(", ")}). Close OpenCode before deleting sessions, or enable force override.`
+      );
+    }
+  }
+
+  if (!hasSqliteWork && !hasJsonWork && !hasClaudeWork && !hasCodexWork) {
     return {
+      mode,
       deletedKeys: [],
-      deletedBySource: { "json-v1": 0, "sqlite-v1": 0, "sqlite-v2": 0 },
+      deletedBySource: {
+        "json-v1": 0,
+        "sqlite-v1": 0,
+        "sqlite-v2": 0,
+        "claude-jsonl": 0,
+        "codex-sqlite": 0,
+        "codex-jsonl": 0,
+      },
       filesRemoved: 0,
       rowsRemoved: 0,
       eventsRemoved: 0,
       backupPath: null,
+      claudeBackupPath: null,
+      codexBackupPath: null,
       dbBytesBefore: getFileSizeSafe(dbPath),
       dbBytesAfter: getFileSizeSafe(dbPath),
       jsonBytesFreed: 0,
+      claudeBytesFreed: 0,
+      codexBytesFreed: 0,
       vacuumRan: false,
       warnings,
     };
@@ -404,7 +616,7 @@ export async function deleteSessions(
     getFileSizeSafe(`${dbPath}-shm`);
 
   let backupPath: string | null = null;
-  if (req.createBackup !== false) {
+  if ((hasSqliteWork || hasJsonWork) && req.createBackup !== false) {
     backupPath = createBackupDir(resolvedDir, "delete");
     if (hasSqliteWork && fs.existsSync(dbPath)) {
       await backupSqliteDb(dbPath, backupPath);
@@ -416,11 +628,19 @@ export async function deleteSessions(
     "json-v1": 0,
     "sqlite-v1": 0,
     "sqlite-v2": 0,
+    "claude-jsonl": 0,
+    "codex-sqlite": 0,
+    "codex-jsonl": 0,
   };
   let filesRemoved = 0;
   let jsonBytesFreed = 0;
+  let claudeBytesFreed = 0;
+  let codexBytesFreed = 0;
+  let claudeBackupPath: string | null = null;
+  let codexBackupPath: string | null = null;
   let rowsRemoved = 0;
   let eventsRemoved = 0;
+  let vacuumRan = false;
 
   if (hasJsonWork) {
     const res = deleteJsonV1Sessions(
@@ -455,7 +675,58 @@ export async function deleteSessions(
     }
   }
 
-  let vacuumRan = false;
+  if (hasClaudeWork) {
+    if (!claudeDir || claudeDir.trim().length === 0) {
+      throw new Error("Claude Code directory is not configured.");
+    }
+    const res = deleteClaudeSessions(claudeDir, bySource["claude-jsonl"], {
+      mode,
+      createBackup: req.createBackup,
+      cleanHistoryJsonl: req.cleanHistoryJsonl,
+      forceWhileRunning: req.forceWhileRunning,
+    });
+    filesRemoved += res.filesRemoved;
+    claudeBytesFreed += res.bytesFreed;
+    claudeBackupPath = res.backupPath;
+    deletedBySource["claude-jsonl"] = res.deletedIds.length;
+    for (const id of res.deletedIds) deletedKeys.push(`claude-jsonl:${id}`);
+    warnings.push(...res.warnings);
+  }
+
+  if (hasCodexWork) {
+    if (!codexDir || codexDir.trim().length === 0) {
+      throw new Error("Codex directory is not configured.");
+    }
+    const codexSqliteSet = new Set(bySource["codex-sqlite"]);
+    const codexJsonlSet = new Set(bySource["codex-jsonl"]);
+    const allCodexIds = Array.from(
+      new Set([...bySource["codex-sqlite"], ...bySource["codex-jsonl"]])
+    );
+    const res = await deleteCodexSessions(codexDir, allCodexIds, {
+      includeChildren: req.includeChildren,
+      createBackup: req.createBackup,
+      vacuumAfter: req.vacuumAfter,
+      cleanVisualizations: req.cleanVisualizations,
+      cleanHistoryJsonl: req.cleanHistoryJsonl,
+      forceWhileRunning: req.forceWhileRunning,
+    });
+    filesRemoved += res.filesRemoved;
+    rowsRemoved += res.rowsRemoved;
+    codexBytesFreed += res.bytesFreed;
+    codexBackupPath = res.backupPath;
+    if (res.vacuumRan) vacuumRan = true;
+    for (const id of res.deletedIds) {
+      if (codexJsonlSet.has(id) && !codexSqliteSet.has(id)) {
+        deletedBySource["codex-jsonl"] += 1;
+        deletedKeys.push(`codex-jsonl:${id}`);
+      } else {
+        deletedBySource["codex-sqlite"] += 1;
+        deletedKeys.push(`codex-sqlite:${id}`);
+      }
+    }
+    warnings.push(...res.warnings);
+  }
+
   let dbBytesAfter =
     getFileSizeSafe(dbPath) +
     getFileSizeSafe(`${dbPath}-wal`) +
@@ -467,16 +738,39 @@ export async function deleteSessions(
     vacuumRan = true;
   }
 
+  // Clean up empty OpenCode backup dir if no OpenCode sessions were actually deleted
+  const opencodeDeletedCount =
+    deletedBySource["json-v1"] +
+    deletedBySource["sqlite-v1"] +
+    deletedBySource["sqlite-v2"];
+  if (backupPath && opencodeDeletedCount === 0) {
+    try {
+      const parentDir = path.dirname(backupPath);
+      fs.rmSync(backupPath, { recursive: true, force: true });
+      if (fs.existsSync(parentDir) && fs.readdirSync(parentDir).length === 0) {
+        fs.rmdirSync(parentDir);
+      }
+      backupPath = null;
+    } catch {
+      // ignore
+    }
+  }
+
   return {
+    mode,
     deletedKeys,
     deletedBySource,
     filesRemoved,
     rowsRemoved,
     eventsRemoved,
-    backupPath,
+    backupPath: backupPath ?? claudeBackupPath ?? codexBackupPath,
+    claudeBackupPath,
+    codexBackupPath,
     dbBytesBefore,
     dbBytesAfter,
     jsonBytesFreed,
+    claudeBytesFreed,
+    codexBytesFreed,
     vacuumRan,
     warnings,
   };
@@ -484,8 +778,24 @@ export async function deleteSessions(
 
 export async function runMaintenance(
   dataDir: string,
-  req: MaintenanceRequest
+  req: MaintenanceRequest,
+  claudeDir?: string | null,
+  codexDir?: string | null
 ): Promise<MaintenanceResult> {
+  if (req.action.startsWith("claude_")) {
+    if (!claudeDir || claudeDir.trim().length === 0) {
+      throw new Error("Claude Code directory is not configured.");
+    }
+    return runClaudeMaintenance(claudeDir, req);
+  }
+
+  if (req.action.startsWith("codex_")) {
+    if (!codexDir || codexDir.trim().length === 0) {
+      throw new Error("Codex directory is not configured.");
+    }
+    return runCodexMaintenance(codexDir, req);
+  }
+
   const resolvedDir = path.resolve(dataDir);
   const dbPath = resolveDbPath(resolvedDir);
   const running = detectRunningOpencode();
@@ -496,7 +806,9 @@ export async function runMaintenance(
     (req.action === "vacuum" || req.action === "purge_orphaned_events")
   ) {
     throw new Error(
-      `OpenCode appears to be running (PID ${running.map((p) => p.pid).join(", ")}). Close OpenCode before running SQLite maintenance, or enable force override.`
+      `OpenCode appears to be running (PID ${running
+        .map((p) => p.pid)
+        .join(", ")}). Close OpenCode before running SQLite maintenance, or enable force override.`
     );
   }
 
@@ -506,10 +818,7 @@ export async function runMaintenance(
     }
     const backupPath =
       req.createBackup === true
-        ? (() => {
-            const dir = createBackupDir(resolvedDir, "vacuum");
-            return dir;
-          })()
+        ? createBackupDir(resolvedDir, "vacuum")
         : null;
     if (backupPath) {
       await backupSqliteDb(dbPath, backupPath);

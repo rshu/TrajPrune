@@ -11,6 +11,7 @@ import {
 } from "../src/server/scanner.js";
 import { BACKUPS_DIR_NAME, deleteBackups } from "../src/server/safety.js";
 import { openSqlite } from "../src/server/sqlite-driver.js";
+import { parseSessionKey } from "../src/shared/types.js";
 
 const tempDirs: string[] = [];
 
@@ -425,6 +426,24 @@ describe("Multi-generation OpenCode storage adapters", () => {
     // Delete the remaining backup -> backups root folder is removed cleanly
     const cleanRes2 = deleteBackups(dir, [firstBackup.name]);
     expect(cleanRes2.deletedNames).toEqual([firstBackup.name]);
+    expect(fs.existsSync(path.join(dir, BACKUPS_DIR_NAME))).toBe(false);
+  });
+
+  it("blocks path-traversal session keys and avoids creating empty backup dirs when nothing matches", async () => {
+    const dir = await makeTempFixture();
+
+    expect(parseSessionKey("json-v1:../../etc/passwd")).toBeNull();
+    expect(parseSessionKey("sqlite-v2:bad\\id")).toBeNull();
+
+    // Deleting a non-existent session with createBackup: true should NOT leave an empty backup folder
+    const res = await deleteSessions(dir, {
+      keys: ["json-v1:ses_does_not_exist_999"],
+      createBackup: true,
+      vacuumAfter: false,
+      forceWhileRunning: true,
+    });
+    expect(res.deletedKeys).toEqual([]);
+    expect(res.backupPath).toBeNull();
     expect(fs.existsSync(path.join(dir, BACKUPS_DIR_NAME))).toBe(false);
   });
 });

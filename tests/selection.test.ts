@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   clearSelectionState,
   createSelectionState,
+  deselectKeysInView,
   getPreviewRangeKeys,
   moveSelectionCursor,
+  selectKeysInView,
   selectRangeTo,
   toggleSingleSelection,
 } from "../src/shared/selection.js";
@@ -110,5 +112,28 @@ describe("Range selection state machine (Shift+Click & Shift+Arrow)", () => {
     expect(st.selected.size).toBe(0);
     expect(st.anchorKey).toBeNull();
     expect(st.focusKey).toBe("b");
+  });
+
+  it("selectKeysInView and deselectKeysInView preserve selections from other agent tabs/filters", () => {
+    // Select two sessions from Claude Code tab
+    let st = toggleSingleSelection(createSelectionState(), "claude-jsonl:cc1");
+    st = toggleSingleSelection(st, "claude-jsonl:cc2");
+
+    // Switch to Codex tab (visible keys: cx1, cx2) and click "Select all visible"
+    const codexView = ["codex-sqlite:cx1", "codex-sqlite:cx2"];
+    st = selectKeysInView(st, codexView);
+    expect(Array.from(st.selected).sort()).toEqual([
+      "claude-jsonl:cc1",
+      "claude-jsonl:cc2",
+      "codex-sqlite:cx1",
+      "codex-sqlite:cx2",
+    ]);
+
+    // Click "Unselect visible" in Codex tab -> Claude Code selections MUST survive!
+    st = deselectKeysInView(st, codexView);
+    expect(Array.from(st.selected).sort()).toEqual([
+      "claude-jsonl:cc1",
+      "claude-jsonl:cc2",
+    ]);
   });
 });

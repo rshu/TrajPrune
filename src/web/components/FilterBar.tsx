@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react";
 import type {
+  AgentId,
   DateFilterMode,
   FilterParams,
   StorageSource,
@@ -21,21 +22,28 @@ import {
 } from "../utils/format.js";
 
 interface Props {
+  activeAgent: "all" | AgentId;
   filter: FilterParams;
   projects: string[];
   migratedLegacyCount: number;
+  codexGuardianCount: number;
+  hasCodexJsonl: boolean;
   onChange: (next: FilterParams) => void;
   onReset: () => void;
 }
 
-const ALL_SOURCES: StorageSource[] = ["json-v1", "sqlite-v1", "sqlite-v2"];
+const OPENCODE_SOURCES: StorageSource[] = ["json-v1", "sqlite-v1", "sqlite-v2"];
+const CODEX_SOURCES: StorageSource[] = ["codex-sqlite", "codex-jsonl"];
 const WITHIN_PRESETS = [1, 3, 7, 14, 30, 90];
 const OLDER_PRESETS = [7, 14, 30, 60, 90, 180];
 
 export function FilterBar({
+  activeAgent,
   filter,
   projects,
   migratedLegacyCount,
+  codexGuardianCount,
+  hasCodexJsonl,
   onChange,
   onReset,
 }: Props) {
@@ -393,7 +401,7 @@ export function FilterBar({
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400 dark:text-zinc-500" />
           <input
             type="text"
-            placeholder="Search title, session ID, slug, directory, model…"
+            placeholder="Search title, ID, directory, branch, model…"
             value={filter.search ?? ""}
             onChange={(e) => update({ search: e.target.value })}
             className="h-8.5 w-full rounded-lg border border-zinc-300 bg-white pl-8 pr-8 text-[13px] text-zinc-900 shadow-2xs placeholder:text-zinc-400 transition focus:border-amber-500/70 focus:ring-2 focus:ring-amber-500/15 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100 dark:shadow-none dark:placeholder:text-zinc-500 dark:focus:border-amber-400/60"
@@ -411,31 +419,54 @@ export function FilterBar({
         </div>
 
         {/* Source multi-select pills */}
-        <div className="flex items-center gap-1">
-          {ALL_SOURCES.map((src) => {
-            const active = selectedSources.includes(src);
-            const activeStyle =
-              src === "json-v1"
-                ? "border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-500/60 dark:bg-amber-500/15 dark:text-amber-200"
-                : src === "sqlite-v1"
-                ? "border-sky-400 bg-sky-50 text-sky-800 dark:border-sky-500/60 dark:bg-sky-500/15 dark:text-sky-200"
-                : "border-emerald-400 bg-emerald-50 text-emerald-800 dark:border-emerald-500/60 dark:bg-emerald-500/15 dark:text-emerald-200";
-            return (
-              <button
-                key={src}
-                type="button"
-                onClick={() => toggleSource(src)}
-                className={`h-8.5 rounded-lg border px-2.5 text-[13px] font-medium transition active:scale-[0.98] ${
-                  active
-                    ? activeStyle
-                    : "border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-zinc-300 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200"
-                }`}
-              >
-                {sourceLabel(src)}
-              </button>
-            );
-          })}
-        </div>
+        {(() => {
+          const visibleSources: StorageSource[] =
+            activeAgent === "opencode"
+              ? OPENCODE_SOURCES
+              : activeAgent === "codex"
+              ? hasCodexJsonl
+                ? CODEX_SOURCES
+                : []
+              : activeAgent === "claude-code"
+              ? []
+              : hasCodexJsonl
+              ? [...OPENCODE_SOURCES, "claude-jsonl", ...CODEX_SOURCES]
+              : [...OPENCODE_SOURCES, "claude-jsonl", "codex-sqlite"];
+          if (visibleSources.length === 0) return null;
+          return (
+            <div className="flex flex-wrap items-center gap-1">
+              {visibleSources.map((src) => {
+                const active = selectedSources.includes(src);
+                const activeStyle =
+                  src === "json-v1"
+                    ? "border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-500/60 dark:bg-amber-500/15 dark:text-amber-200"
+                    : src === "sqlite-v1"
+                    ? "border-sky-400 bg-sky-50 text-sky-800 dark:border-sky-500/60 dark:bg-sky-500/15 dark:text-sky-200"
+                    : src === "claude-jsonl"
+                    ? "border-orange-400 bg-orange-50 text-orange-800 dark:border-orange-500/60 dark:bg-orange-500/15 dark:text-orange-200"
+                    : src === "codex-sqlite"
+                    ? "border-indigo-400 bg-indigo-50 text-indigo-800 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-200"
+                    : src === "codex-jsonl"
+                    ? "border-cyan-400 bg-cyan-50 text-cyan-800 dark:border-cyan-500/60 dark:bg-cyan-500/15 dark:text-cyan-200"
+                    : "border-emerald-400 bg-emerald-50 text-emerald-800 dark:border-emerald-500/60 dark:bg-emerald-500/15 dark:text-emerald-200";
+                return (
+                  <button
+                    key={src}
+                    type="button"
+                    onClick={() => toggleSource(src)}
+                    className={`h-8.5 rounded-lg border px-2.5 text-[13px] font-medium transition active:scale-[0.98] ${
+                      active
+                        ? activeStyle
+                        : "border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-zinc-300 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200"
+                    }`}
+                  >
+                    {sourceLabel(src)}
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })()}
 
         {/* Project filter */}
         <div className="relative inline-flex items-center">
@@ -457,55 +488,73 @@ export function FilterBar({
           <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
         </div>
 
-        {/* Role filter */}
-        <div className="relative inline-flex items-center">
-          <select
-            aria-label="Filter by hierarchy"
-            value={filter.roleFilter ?? "all"}
-            onChange={(e) =>
-              update({
-                roleFilter: e.target.value as "all" | "root" | "subagents",
-              })
-            }
-            className={selectClass}
-          >
-            <option value="all" className={optionClass}>
-              Root + subagents
-            </option>
-            <option value="root" className={optionClass}>
-              Root only
-            </option>
-            <option value="subagents" className={optionClass}>
-              Subagents only
-            </option>
-          </select>
-          <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
-        </div>
+        {/* Role & Archive filters (OpenCode & Codex semantics) */}
+        {activeAgent !== "claude-code" && (
+          <>
+            <div className="relative inline-flex items-center">
+              <select
+                aria-label="Filter by thread role"
+                value={filter.roleFilter ?? "all"}
+                onChange={(e) =>
+                  update({
+                    roleFilter: e.target.value as
+                      | "all"
+                      | "root"
+                      | "subagents"
+                      | "guardian",
+                  })
+                }
+                className={selectClass}
+              >
+                <option value="all" className={optionClass}>
+                  {activeAgent === "codex" ? "All threads" : "All roles"}
+                </option>
+                <option value="root" className={optionClass}>
+                  {activeAgent === "codex"
+                    ? "User threads only"
+                    : "Root / user only"}
+                </option>
+                <option value="subagents" className={optionClass}>
+                  Subagents only
+                </option>
+                {(activeAgent === "codex" ||
+                  (activeAgent === "all" && codexGuardianCount > 0)) && (
+                  <option value="guardian" className={optionClass}>
+                    Guardian reviews
+                  </option>
+                )}
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
+            </div>
 
-        {/* Archive status filter */}
-        <div className="relative inline-flex items-center">
-          <select
-            aria-label="Filter by archive status"
-            value={filter.archivedFilter ?? "all"}
-            onChange={(e) =>
-              update({
-                archivedFilter: e.target.value as "all" | "active" | "archived",
-              })
-            }
-            className={selectClass}
-          >
-            <option value="all" className={optionClass}>
-              Active + archived
-            </option>
-            <option value="active" className={optionClass}>
-              Active only
-            </option>
-            <option value="archived" className={optionClass}>
-              Archived only
-            </option>
-          </select>
-          <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
-        </div>
+            <div className="relative inline-flex items-center">
+              <select
+                aria-label="Filter by archive status"
+                value={filter.archivedFilter ?? "all"}
+                onChange={(e) =>
+                  update({
+                    archivedFilter: e.target.value as
+                      | "all"
+                      | "active"
+                      | "archived",
+                  })
+                }
+                className={selectClass}
+              >
+                <option value="all" className={optionClass}>
+                  Active + archived
+                </option>
+                <option value="active" className={optionClass}>
+                  Active only
+                </option>
+                <option value="archived" className={optionClass}>
+                  Archived only
+                </option>
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
+            </div>
+          </>
+        )}
 
         {/* Min size */}
         <div className="relative inline-flex items-center">
@@ -534,12 +583,19 @@ export function FilterBar({
             <option value={String(50 * 1024 * 1024)} className={optionClass}>
               &gt;= 50 MB
             </option>
+            <option value={String(100 * 1024 * 1024)} className={optionClass}>
+              &gt;= 100 MB
+            </option>
+            <option value={String(500 * 1024 * 1024)} className={optionClass}>
+              &gt;= 500 MB
+            </option>
           </select>
           <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
         </div>
 
-        {/* Migrated 1.x duplicate toggle */}
-        {migratedLegacyCount > 0 && (
+        {/* Migrated 1.x duplicate toggle (OpenCode only) */}
+        {(activeAgent === "opencode" || activeAgent === "all") &&
+          migratedLegacyCount > 0 && (
           <button
             type="button"
             onClick={() =>

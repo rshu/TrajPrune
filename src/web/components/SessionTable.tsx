@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Bot,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -13,6 +14,7 @@ import {
   GitBranch,
   Inbox,
   Minus,
+  Shield,
   Trash2,
 } from "lucide-react";
 import {
@@ -32,6 +34,7 @@ import {
 interface Props {
   sessions: SessionSummary[];
   totalCount: number;
+  filterKey?: string;
   selectedKeys: Set<string>;
   selectedBytes: number;
   anchorKey: string | null;
@@ -50,6 +53,7 @@ interface Props {
     orderedKeys: string[]
   ) => void;
   onSelectAllFiltered: () => void;
+  onUnselectAllFiltered: () => void;
   onClearSelection: () => void;
   onInvertSelection: () => void;
   onPeek: (key: string) => void;
@@ -86,6 +90,7 @@ function CheckboxBox({
 export function SessionTable({
   sessions,
   totalCount,
+  filterKey,
   selectedKeys,
   selectedBytes,
   anchorKey,
@@ -100,6 +105,7 @@ export function SessionTable({
   onToggleSelect,
   onRowClick,
   onSelectAllFiltered,
+  onUnselectAllFiltered,
   onClearSelection,
   onInvertSelection,
   onPeek,
@@ -122,6 +128,11 @@ export function SessionTable({
   useEffect(() => {
     if (page > totalPages) setPage(totalPages);
   }, [page, totalPages]);
+
+  // Reset pagination to page 1 whenever active agent tab or filters change
+  useEffect(() => {
+    setPage(1);
+  }, [filterKey]);
 
   // Keep keyboard-focused row visible across pagination & scroll into view
   useEffect(() => {
@@ -167,6 +178,7 @@ export function SessionTable({
       : "unchecked";
 
   const selectedCount = selectedKeys.size;
+  const selectedOutsideView = Math.max(0, selectedCount - selectedInViewCount);
   const headerRef = useRef<HTMLDivElement>(null);
 
   const renderSortIcon = (field: SortField) => {
@@ -216,12 +228,16 @@ export function SessionTable({
           <div className="ml-1 flex items-center gap-1.5">
             <button
               type="button"
-              onClick={allInViewSelected ? onClearSelection : onSelectAllFiltered}
+              onClick={
+                allInViewSelected ? onUnselectAllFiltered : onSelectAllFiltered
+              }
               disabled={sessions.length === 0}
               className="rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 active:scale-[0.98] disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
             >
               {allInViewSelected
-                ? "Unselect all"
+                ? selectedOutsideView > 0
+                  ? "Unselect visible"
+                  : "Unselect all"
                 : `Select all (${sessions.length.toLocaleString()})`}
             </button>
             {sessions.length > 0 && (
@@ -239,7 +255,8 @@ export function SessionTable({
                 onClick={onClearSelection}
                 className="rounded-md px-2 py-1 text-xs text-zinc-500 transition hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
               >
-                Clear ({selectedCount.toLocaleString()})
+                {selectedOutsideView > 0 ? "Clear all" : "Clear"} (
+                {selectedCount.toLocaleString()})
               </button>
             )}
             {previewRangeKeys.size > 0 && (
@@ -252,18 +269,30 @@ export function SessionTable({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onRequestDelete}
-          disabled={selectedCount === 0}
-          className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 text-[13px] font-semibold tabular-nums text-white shadow-xs transition hover:bg-rose-500 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400 disabled:shadow-none dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-          <span>
-            Remove selected ({selectedCount.toLocaleString()}
-            {selectedCount > 0 ? ` · ${formatBytes(selectedBytes)}` : ""})
-          </span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {selectedOutsideView > 0 && (
+            <span
+              title={`${selectedOutsideView.toLocaleString()} additional selected session${
+                selectedOutsideView === 1 ? "" : "s"
+              } hidden by current tab or filter`}
+              className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1 font-mono text-[11px] font-medium tabular-nums text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300"
+            >
+              +{selectedOutsideView.toLocaleString()} hidden
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={onRequestDelete}
+            disabled={selectedCount === 0}
+            className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 text-[13px] font-semibold tabular-nums text-white shadow-xs transition hover:bg-rose-500 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400 disabled:shadow-none dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>
+              Clean selected ({selectedCount.toLocaleString()}
+              {selectedCount > 0 ? ` · ${formatBytes(selectedBytes)}` : ""})
+            </span>
+          </button>
+        </div>
       </div>
 
       {/* Table */}
@@ -276,7 +305,9 @@ export function SessionTable({
                   type="button"
                   aria-label="Toggle select all matching"
                   onClick={
-                    allInViewSelected ? onClearSelection : onSelectAllFiltered
+                    allInViewSelected
+                      ? onUnselectAllFiltered
+                      : onSelectAllFiltered
                   }
                   className="group flex items-center"
                 >
@@ -429,7 +460,11 @@ export function SessionTable({
                       </button>
                     </td>
 
-                    <td className="max-w-md px-3 py-3 align-top">
+                    <td
+                      className={`${
+                        compact ? "max-w-md" : "max-w-xl"
+                      } px-3 py-3 align-top`}
+                    >
                       <div className="flex items-start gap-1.5">
                         {s.isSubagent && (
                           <CornerDownRight
@@ -438,7 +473,10 @@ export function SessionTable({
                           />
                         )}
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-[13.5px] font-medium leading-snug text-zinc-900 dark:text-zinc-100">
+                          <div
+                            title={s.title}
+                            className="truncate text-[13.5px] font-medium leading-snug text-zinc-900 dark:text-zinc-100"
+                          >
                             {s.title}
                           </div>
                           <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11.5px] text-zinc-500">
@@ -455,12 +493,54 @@ export function SessionTable({
                               </>
                             )}
                           </div>
-                          {(s.isMigratedLegacy ||
+                          {(s.isActive ||
+                            s.gitBranch ||
+                            s.threadKind === "guardian_review" ||
+                            (s.agent === "codex" &&
+                              s.isSubagent &&
+                              s.threadKind !== "guardian_review") ||
+                            s.isCompressed ||
+                            s.isMigratedLegacy ||
                             s.duplicateInSources.length > 0 ||
                             s.childKeys.length > 0 ||
+                            (s.subagentFileCount ?? 0) > 0 ||
                             s.timeArchived !== null ||
                             s.hasDiff) && (
                             <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                              {s.isActive && (
+                                <span className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                                  Live
+                                </span>
+                              )}
+                              {s.threadKind === "guardian_review" && (
+                                <span className="inline-flex items-center gap-1 rounded-md border border-violet-300 bg-violet-50 px-1.5 py-0.5 text-[11px] font-medium text-violet-700 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-300">
+                                  <Shield className="h-3 w-3" />
+                                  Guardian
+                                </span>
+                              )}
+                              {s.agent === "codex" &&
+                                s.isSubagent &&
+                                s.threadKind !== "guardian_review" && (
+                                  <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:border-indigo-500/35 dark:bg-indigo-500/15 dark:text-indigo-300">
+                                    <Bot className="h-3 w-3" />
+                                    Subagent
+                                    {s.agentNickname
+                                      ? ` · ${s.agentNickname}`
+                                      : ""}
+                                  </span>
+                                )}
+                              {s.isCompressed && (
+                                <span className="rounded-md border border-zinc-200 bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400">
+                                  .zst
+                                </span>
+                              )}
+                              {s.gitBranch && (
+                                <span className="inline-flex max-w-[180px] items-center gap-1 truncate rounded-md border border-zinc-200 bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300">
+                                  <GitBranch className="h-3 w-3 shrink-0" />
+                                  <span className="truncate">{s.gitBranch}</span>
+                                </span>
+                              )}
                               {s.isMigratedLegacy && (
                                 <span className="rounded-md border border-violet-300 bg-violet-50 px-1.5 py-0.5 text-[11px] font-medium text-violet-700 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-300">
                                   Migrated to 2.x
@@ -480,6 +560,13 @@ export function SessionTable({
                                   <GitBranch className="h-3 w-3" />
                                   {s.childKeys.length} subagent
                                   {s.childKeys.length > 1 ? "s" : ""}
+                                </span>
+                              )}
+                              {(s.subagentFileCount ?? 0) > 0 && (
+                                <span className="inline-flex items-center gap-1 rounded-md border border-orange-200 bg-orange-50 px-1.5 py-0.5 text-[11px] font-medium text-orange-800 dark:border-orange-500/35 dark:bg-orange-500/15 dark:text-orange-300">
+                                  <Bot className="h-3 w-3" />
+                                  {s.subagentFileCount!.toLocaleString()} subagent
+                                  {s.subagentFileCount! > 1 ? "s" : ""}
                                 </span>
                               )}
                               {s.timeArchived !== null && (
@@ -517,9 +604,26 @@ export function SessionTable({
 
                     {!compact && (
                       <td className="px-3 py-3 align-top font-mono text-[13px] tabular-nums text-zinc-700 dark:text-zinc-300">
-                        <div>{s.messageCount.toLocaleString()} msgs</div>
-                        <div className="mt-0.5 text-[11px] text-zinc-500">
-                          {s.eventCount > 0
+                        <div>
+                          {s.agent === "claude-code" && s.messageCount === 0
+                            ? "JSONL"
+                            : s.agent === "codex"
+                            ? s.messageCount > 0
+                              ? `${s.messageCount.toLocaleString()} turns`
+                              : "Rollout"
+                            : `${s.messageCount.toLocaleString()} msgs`}
+                        </div>
+                        <div className="mt-0.5 truncate text-[11px] text-zinc-500">
+                          {s.agent === "claude-code"
+                            ? (s.toolResultFileCount ?? 0) > 0
+                              ? `${s.toolResultFileCount!.toLocaleString()} tool dumps`
+                              : (s.subagentFileCount ?? 0) > 0
+                              ? `${s.subagentFileCount!.toLocaleString()} subagents`
+                              : "main only"
+                            : s.agent === "codex"
+                            ? s.originator ||
+                              (s.isCompressed ? "zstd rollout" : "jsonl rollout")
+                            : s.eventCount > 0
                             ? `${s.eventCount.toLocaleString()} events`
                             : s.partCount > 0
                             ? `${s.partCount.toLocaleString()} parts`
@@ -534,7 +638,23 @@ export function SessionTable({
                       </div>
                       {compact ? (
                         <div className="mt-0.5 text-[11px] text-zinc-500">
-                          {s.messageCount.toLocaleString()} msgs
+                          {s.agent === "claude-code" && (s.bloatBytes ?? 0) > 0
+                            ? `${formatBytes(s.bloatBytes!)} bloat`
+                            : s.agent === "codex" &&
+                              (s.bytes.visualizations ?? 0) > 0
+                            ? `+${formatBytes(s.bytes.visualizations!)} media`
+                            : `${s.messageCount.toLocaleString()} ${
+                                s.agent === "codex" ? "turns" : "msgs"
+                              }`}
+                        </div>
+                      ) : s.agent === "claude-code" && (s.bloatBytes ?? 0) > 0 ? (
+                        <div className="mt-0.5 text-[11px] text-orange-700 dark:text-orange-400/90">
+                          {formatBytes(s.bloatBytes!)} bloat
+                        </div>
+                      ) : s.agent === "codex" &&
+                        (s.bytes.visualizations ?? 0) > 0 ? (
+                        <div className="mt-0.5 text-[11px] text-indigo-700 dark:text-indigo-400/90">
+                          +{formatBytes(s.bytes.visualizations!)} media
                         </div>
                       ) : (
                         s.bytes.events > 0 && (

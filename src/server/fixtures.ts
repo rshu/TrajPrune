@@ -841,3 +841,1144 @@ export async function createDemoFixture(
 
   return targetDir;
 }
+
+function writeJsonl(filePath: string, records: unknown[]) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(
+    filePath,
+    records.map((r) => JSON.stringify(r)).join("\n") + "\n",
+    "utf8"
+  );
+}
+
+/**
+ * Generates a realistic Claude Code directory (~/.claude) containing:
+ * - Modern 2.1.x sessions with subagents/, tool-results/, workflows/, custom-title.json
+ * - Legacy session with sessions-index.json + root agent-*.jsonl sidecar
+ * - Project memory/ directory (which MUST NEVER be deleted)
+ * - Paired file-history/, session-env/, todos/, tasks/, debug/
+ * - Orphaned session-env/, orphaned file-history/, orphaned history.jsonl lines
+ * - Auxiliary caches (paste-cache/, shell-snapshots/, debug/)
+ */
+export async function createClaudeDemoFixture(
+  targetDir: string,
+  nowMs = Date.now()
+): Promise<string> {
+  fs.mkdirSync(targetDir, { recursive: true });
+
+  const ts = (daysAgo: number, hourOffset = 0) =>
+    nowMs - daysAgo * DAY_MS + hourOffset * 3600 * 1000;
+  const iso = (ms: number) => new Date(ms).toISOString();
+
+  const year = new Date(nowMs).getFullYear();
+  const dec12 = new Date(year, 11, 12, 16, 45, 0).getTime();
+
+  const projWebDir = path.join(targetDir, "projects", "-Users-dev-projects-acme-web");
+  const projApiDir = path.join(targetDir, "projects", "-Users-dev-projects-billing-api");
+
+  // Memory directory (must always be preserved!)
+  const memoryDir = path.join(projWebDir, "memory");
+  fs.mkdirSync(memoryDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(memoryDir, "MEMORY.md"),
+    "# Project Memory\n- Always run pnpm typecheck before committing.\n",
+    "utf8"
+  );
+
+  // -------------------------------------------------------------------------
+  // Session A: Recent Claude Code 2.1.x session with heavy subagents + tool-results bloat
+  // -------------------------------------------------------------------------
+  const sidA = "11111111-1111-4111-8111-111111111101";
+  const tAStart = ts(2, -3);
+  const tAEnd = ts(2);
+  writeJsonl(path.join(projWebDir, `${sidA}.jsonl`), [
+    {
+      type: "user",
+      uuid: "u-a-1",
+      sessionId: sidA,
+      cwd: "/Users/dev/projects/acme-web",
+      gitBranch: "feat/passkeys",
+      version: "2.1.345",
+      timestamp: iso(tAStart),
+      message: {
+        role: "user",
+        content:
+          "Audit our WebAuthn passkey enrollment flow and add rate limiting to the challenge endpoint.",
+      },
+    },
+    {
+      type: "assistant",
+      uuid: "a-a-1",
+      sessionId: sidA,
+      timestamp: iso(tAStart + 60_000),
+      requestedModel: "claude-opus-4-6",
+      message: {
+        role: "assistant",
+        model: "claude-opus-4-6",
+        content: [
+          {
+            type: "thinking",
+            thinking:
+              "Let me inspect src/auth/webauthn.ts and spawn parallel explore subagents for rate limiting.",
+          },
+          {
+            type: "tool_use",
+            id: "toolu_a_1",
+            name: "Read",
+            input: { file_path: "/Users/dev/projects/acme-web/src/auth/webauthn.ts" },
+          },
+        ],
+      },
+    },
+    {
+      type: "user",
+      uuid: "u-a-2",
+      sessionId: sidA,
+      timestamp: iso(tAStart + 65_000),
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "toolu_a_1",
+            content: "export async function createChallenge(userId: string) { ... }",
+          },
+        ],
+      },
+    },
+    {
+      type: "assistant",
+      uuid: "a-a-2",
+      sessionId: sidA,
+      timestamp: iso(tAEnd),
+      requestedModel: "claude-opus-4-6",
+      message: {
+        role: "assistant",
+        model: "claude-opus-4-6",
+        content: [
+          {
+            type: "text",
+            text: "Added Redis sliding-window rate limiting (10 challenges/min per IP) and verified all WebAuthn tests pass.",
+          },
+        ],
+      },
+    },
+    {
+      type: "cost-state",
+      sessionId: sidA,
+      timestamp: iso(tAEnd),
+      totalCostUSD: 0.74,
+      modelUsage: {
+        "claude-opus-4-6": {
+          inputTokens: 48200,
+          outputTokens: 6400,
+          cacheReadInputTokens: 120000,
+          costUSD: 0.74,
+        },
+      },
+    },
+  ]);
+
+  // Set realistic mtime on main jsonl
+  fs.utimesSync(
+    path.join(projWebDir, `${sidA}.jsonl`),
+    new Date(tAEnd),
+    new Date(tAEnd)
+  );
+
+  // custom-title.json (should survive prune_bloat!)
+  writeJson(path.join(projWebDir, sidA, "custom-title.json"), {
+    customTitle: "Passkey enrollment & rate limiting audit",
+  });
+
+  // Heavy subagents/ bloat
+  for (let i = 1; i <= 4; i++) {
+    writeJsonl(
+      path.join(projWebDir, sidA, "subagents", `agent-sub00${i}.jsonl`),
+      [
+        {
+          type: "assistant",
+          sessionId: sidA,
+          agentId: `sub00${i}`,
+          timestamp: iso(tAEnd),
+          message: {
+            role: "assistant",
+            content: [
+              {
+                type: "text",
+                text: `Subagent #${i} codebase scan output: ` + "line ".repeat(1400),
+              },
+            ],
+          },
+        },
+      ]
+    );
+  }
+
+  // Spilled tool-results/ bloat
+  fs.mkdirSync(path.join(projWebDir, sidA, "tool-results"), { recursive: true });
+  fs.writeFileSync(
+    path.join(projWebDir, sidA, "tool-results", "toolu_a_dump1.txt"),
+    "PASS src/auth/webauthn.test.ts\n".repeat(900),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(projWebDir, sidA, "tool-results", "toolu_a_dump2.txt"),
+    "eslint clean output\n".repeat(450),
+    "utf8"
+  );
+
+  // workflows/ state
+  writeJson(path.join(projWebDir, sidA, "workflows", "wf-01.json"), {
+    status: "completed",
+    steps: Array.from({ length: 20 }, (_, i) => ({ step: i, log: "ok".repeat(40) })),
+  });
+
+  // Companion artifacts for Session A
+  fs.mkdirSync(path.join(targetDir, "file-history", sidA), { recursive: true });
+  fs.writeFileSync(
+    path.join(targetDir, "file-history", sidA, "001@v1"),
+    "old version snapshot\n".repeat(200),
+    "utf8"
+  );
+  fs.mkdirSync(path.join(targetDir, "session-env", sidA), { recursive: true });
+  fs.writeFileSync(
+    path.join(targetDir, "session-env", sidA, "env.sh"),
+    "export NODE_ENV=test\n",
+    "utf8"
+  );
+  fs.mkdirSync(path.join(targetDir, "todos"), { recursive: true });
+  writeJson(path.join(targetDir, "todos", `${sidA}-agent-sub001.json`), [
+    { content: "Add rate limiter", status: "completed" },
+  ]);
+  fs.mkdirSync(path.join(targetDir, "tasks", sidA), { recursive: true });
+  writeJson(path.join(targetDir, "tasks", sidA, "1.json"), {
+    id: "1",
+    status: "completed",
+  });
+  fs.mkdirSync(path.join(targetDir, "debug"), { recursive: true });
+  fs.writeFileSync(
+    path.join(targetDir, "debug", `${sidA}.txt`),
+    "[DEBUG] claude session trace\n".repeat(120),
+    "utf8"
+  );
+
+  // -------------------------------------------------------------------------
+  // Session B: Older Claude Code 2.0.x session with sessions-index.json + legacy root agent-*.jsonl
+  // -------------------------------------------------------------------------
+  const sidB = "11111111-1111-4111-8111-111111111102";
+  const tBStart = ts(42, -2);
+  const tBEnd = ts(42);
+  writeJsonl(path.join(projWebDir, `${sidB}.jsonl`), [
+    {
+      type: "user",
+      uuid: "u-b-1",
+      sessionId: sidB,
+      cwd: "/Users/dev/projects/acme-web",
+      gitBranch: "main",
+      version: "2.0.76",
+      timestamp: iso(tBStart),
+      message: {
+        role: "user",
+        content: "Upgrade Tailwind CSS from v3 to v4 across the frontend.",
+      },
+    },
+    {
+      type: "assistant",
+      uuid: "a-b-1",
+      sessionId: sidB,
+      timestamp: iso(tBEnd),
+      message: {
+        role: "assistant",
+        model: "claude-sonnet-4-5",
+        content: [
+          {
+            type: "text",
+            text: "Migrated tailwind.config.ts to CSS-first @theme directives and updated PostCSS plugins.",
+          },
+        ],
+      },
+    },
+  ]);
+  fs.utimesSync(
+    path.join(projWebDir, `${sidB}.jsonl`),
+    new Date(tBEnd),
+    new Date(tBEnd)
+  );
+
+  // Legacy root-level agent-*.jsonl referencing sidB
+  writeJsonl(path.join(projWebDir, "agent-legacy01.jsonl"), [
+    {
+      type: "assistant",
+      sessionId: sidB,
+      isSidechain: true,
+      timestamp: iso(tBEnd),
+      message: {
+        role: "assistant",
+        content: "Legacy subagent grep output: " + "match ".repeat(800),
+      },
+    },
+  ]);
+
+  // Legacy sessions-index.json
+  writeJson(path.join(projWebDir, "sessions-index.json"), {
+    version: 1,
+    entries: [
+      {
+        sessionId: sidB,
+        fullPath: path.join(projWebDir, `${sidB}.jsonl`),
+        firstPrompt: "Upgrade Tailwind CSS from v3 to v4 across the frontend.",
+        summary: "Tailwind v4 migration",
+        messageCount: 2,
+        created: iso(tBStart),
+        modified: iso(tBEnd),
+        gitBranch: "main",
+        projectPath: "/Users/dev/projects/acme-web",
+      },
+    ],
+  });
+
+  // -------------------------------------------------------------------------
+  // Session C: Billing API session inside Dec 1 – Dec 15 with ai-title + bloat
+  // -------------------------------------------------------------------------
+  const sidC = "22222222-2222-4222-8222-222222222201";
+  writeJsonl(path.join(projApiDir, `${sidC}.jsonl`), [
+    {
+      type: "user",
+      uuid: "u-c-1",
+      sessionId: sidC,
+      cwd: "/Users/dev/projects/billing-api",
+      gitBranch: "fix/stripe-retry",
+      version: "2.1.312",
+      timestamp: iso(dec12 - 3600_000),
+      message: {
+        role: "user",
+        content: "Fix deadlocks during concurrent Stripe invoice webhook retries.",
+      },
+    },
+    {
+      type: "assistant",
+      uuid: "a-c-1",
+      sessionId: sidC,
+      timestamp: iso(dec12),
+      message: {
+        role: "assistant",
+        model: "claude-sonnet-4-6",
+        content: [
+          {
+            type: "text",
+            text: "Sorted row locks by invoice_id before acquiring FOR UPDATE and added advisory lock fallback.",
+          },
+        ],
+      },
+    },
+    {
+      type: "ai-title",
+      sessionId: sidC,
+      aiTitle: "Resolve Stripe webhook Postgres deadlocks",
+      timestamp: iso(dec12),
+    },
+  ]);
+  fs.utimesSync(
+    path.join(projApiDir, `${sidC}.jsonl`),
+    new Date(dec12),
+    new Date(dec12)
+  );
+
+  writeJsonl(
+    path.join(projApiDir, sidC, "subagents", "agent-sql01.jsonl"),
+    [
+      {
+        type: "assistant",
+        sessionId: sidC,
+        timestamp: iso(dec12),
+        message: { role: "assistant", content: "EXPLAIN ANALYZE output\n".repeat(700) },
+      },
+    ]
+  );
+
+  // -------------------------------------------------------------------------
+  // Orphaned artifacts & auxiliary caches (for Maintenance actions)
+  // -------------------------------------------------------------------------
+  const orphanId1 = "99999999-9999-4999-8999-999999999901";
+  const orphanId2 = "99999999-9999-4999-8999-999999999902";
+
+  fs.mkdirSync(path.join(targetDir, "session-env", orphanId1), { recursive: true });
+  fs.writeFileSync(
+    path.join(targetDir, "session-env", orphanId1, "env.sh"),
+    "export OLD_VAR=1\n",
+    "utf8"
+  );
+  fs.mkdirSync(path.join(targetDir, "session-env", orphanId2), { recursive: true });
+  fs.writeFileSync(
+    path.join(targetDir, "session-env", orphanId2, "env.sh"),
+    "export OLD_VAR=2\n",
+    "utf8"
+  );
+
+  fs.mkdirSync(path.join(targetDir, "file-history", orphanId1), { recursive: true });
+  fs.writeFileSync(
+    path.join(targetDir, "file-history", orphanId1, "stale@v1"),
+    "orphaned checkpoint content\n".repeat(300),
+    "utf8"
+  );
+
+  // Global history.jsonl with live + orphaned lines
+  writeJsonl(path.join(targetDir, "history.jsonl"), [
+    {
+      display: "Audit our WebAuthn passkey enrollment flow",
+      timestamp: tAStart,
+      project: "/Users/dev/projects/acme-web",
+      sessionId: sidA,
+    },
+    {
+      display: "Upgrade Tailwind CSS from v3 to v4",
+      timestamp: tBStart,
+      project: "/Users/dev/projects/acme-web",
+      sessionId: sidB,
+    },
+    {
+      display: "Fix deadlocks during concurrent Stripe invoice webhook retries",
+      timestamp: dec12,
+      project: "/Users/dev/projects/billing-api",
+      sessionId: sidC,
+    },
+    {
+      display: "Old deleted session prompt 1",
+      timestamp: ts(80),
+      project: "/Users/dev/projects/old-repo",
+      sessionId: orphanId1,
+    },
+    {
+      display: "Old deleted session prompt 2",
+      timestamp: ts(85),
+      project: "/Users/dev/projects/old-repo",
+      sessionId: orphanId2,
+    },
+  ]);
+
+  // Auxiliary caches
+  fs.mkdirSync(path.join(targetDir, "paste-cache"), { recursive: true });
+  fs.writeFileSync(
+    path.join(targetDir, "paste-cache", "paste-demo-1.txt"),
+    "pasted stack trace line\n".repeat(400),
+    "utf8"
+  );
+  fs.mkdirSync(path.join(targetDir, "shell-snapshots"), { recursive: true });
+  fs.writeFileSync(
+    path.join(targetDir, "shell-snapshots", "snapshot-zsh-001.sh"),
+    "alias ll='ls -la'\n".repeat(120),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(targetDir, "debug", `${orphanId1}.txt`),
+    "[DEBUG] orphaned debug log\n".repeat(200),
+    "utf8"
+  );
+
+  return targetDir;
+}
+
+/**
+ * Generates a realistic Codex directory (~/.codex) containing:
+ * - state_5.sqlite (threads, thread_spawn_edges, thread_attachments, thread_read_receipts)
+ * - thread_history_1.sqlite (thread_turns, thread_items with userMessage/agentMessage/reasoning/commandExecution/fileChange, plus orphaned rows)
+ * - logs_2.sqlite (diagnostic trace logs), queue_1.sqlite (with reclaimable freelist), memories_1.sqlite + memories/ (protected!)
+ * - sessions/YYYY/MM/DD/rollout-*.jsonl (user thread, spawned subagent, guardian review, plus an unindexed legacy CLI rollout)
+ * - archived_sessions/rollout-*.jsonl
+ * - visualizations/YYYY/MM/DD/<threadId>/ & generated_images/<threadId>/
+ * - session_index.jsonl (with live + orphaned lines) & history.jsonl
+ * - Auxiliary caches (.tmp/, cache/, shell_snapshots/, ..codex-global-state.json.tmp-*)
+ */
+export async function createCodexDemoFixture(
+  targetDir: string,
+  nowMs = Date.now()
+): Promise<string> {
+  fs.mkdirSync(targetDir, { recursive: true });
+
+  const ts = (daysAgo: number, hourOffset = 0) =>
+    nowMs - daysAgo * DAY_MS + hourOffset * 3600 * 1000;
+  const sec = (ms: number) => Math.floor(ms / 1000);
+  const iso = (ms: number) => new Date(ms).toISOString();
+
+  const year = new Date(nowMs).getFullYear();
+  const dec12 = new Date(year, 11, 12, 16, 45, 0).getTime();
+
+  const tidUser = "01a20000-0000-7000-8000-000000000001";
+  const tidSub = "01a20000-0000-7000-8000-000000000002";
+  const tidGuardian = "01a20000-0000-7000-8000-000000000003";
+  const tidArchived = "01a20000-0000-7000-8000-000000000004";
+  const tidLegacyOnly = "01a20000-0000-7000-8000-000000000005";
+  const tidOrphan = "01a20000-0000-7000-8000-999999999999";
+
+  // 1. Protected memories/ + worktrees/
+  fs.mkdirSync(path.join(targetDir, "memories"), { recursive: true });
+  fs.writeFileSync(
+    path.join(targetDir, "memories", "MEMORY.md"),
+    "# Codex User Memory\n- Prefer strict TypeScript.\n",
+    "utf8"
+  );
+  fs.mkdirSync(path.join(targetDir, "worktrees", "wt-keep-01"), {
+    recursive: true,
+  });
+  fs.writeFileSync(
+    path.join(targetDir, "worktrees", "wt-keep-01", "README.md"),
+    "Active worktree — must never be touched\n",
+    "utf8"
+  );
+
+  // 2. Rollout files on disk
+  const rolloutUser = path.join(
+    targetDir,
+    "sessions",
+    "2026",
+    "12",
+    "17",
+    `rollout-2026-12-17T10-00-00-${tidUser}.jsonl`
+  );
+  writeJsonl(rolloutUser, [
+    {
+      timestamp: iso(ts(2, -3)),
+      type: "session_meta",
+      payload: {
+        id: tidUser,
+        cwd: "/Users/dev/projects/acme-web",
+        originator: "Codex Desktop",
+        cli_version: "0.144.2",
+        git: { branch: "feat/codex-support" },
+      },
+    },
+    {
+      timestamp: iso(ts(2)),
+      type: "event_msg",
+      payload: {
+        type: "user_message",
+        message: "Build automated benchmark visualizer and export charts",
+      },
+    },
+  ]);
+
+  const rolloutSub = path.join(
+    targetDir,
+    "sessions",
+    "2026",
+    "12",
+    "17",
+    `rollout-2026-12-17T10-05-00-${tidSub}.jsonl`
+  );
+  writeJsonl(rolloutSub, [
+    {
+      timestamp: iso(ts(2, -2)),
+      type: "session_meta",
+      payload: {
+        id: tidSub,
+        parent_thread_id: tidUser,
+        cwd: "/Users/dev/projects/acme-web",
+        source: {
+          subagent: {
+            thread_spawn: {
+              parent_thread_id: tidUser,
+              depth: 1,
+              agent_nickname: "Maxwell",
+            },
+          },
+        },
+      },
+    },
+    {
+      timestamp: iso(ts(2, -2)),
+      type: "response_item",
+      payload: {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: "Completed parallel code scan ".repeat(120) }],
+      },
+    },
+  ]);
+
+  const rolloutGuardian = path.join(
+    targetDir,
+    "sessions",
+    "2026",
+    "12",
+    "17",
+    `rollout-2026-12-17T10-10-00-${tidGuardian}.jsonl`
+  );
+  writeJsonl(rolloutGuardian, [
+    {
+      timestamp: iso(ts(2, -1)),
+      type: "session_meta",
+      payload: {
+        id: tidGuardian,
+        cwd: "/Users/dev/projects/acme-web",
+        source: { subagent: { other: "guardian" } },
+      },
+    },
+    {
+      timestamp: iso(ts(2, -1)),
+      type: "response_item",
+      payload: {
+        type: "compaction",
+        encrypted_content: "guardian-payload-".repeat(250),
+      },
+    },
+  ]);
+
+  const rolloutArchived = path.join(
+    targetDir,
+    "archived_sessions",
+    `rollout-2026-12-12T16-45-00-${tidArchived}.jsonl`
+  );
+  writeJsonl(rolloutArchived, [
+    {
+      timestamp: iso(dec12),
+      type: "session_meta",
+      payload: {
+        id: tidArchived,
+        cwd: "/Users/dev/projects/billing-api",
+        originator: "vscode",
+        cli_version: "0.141.0",
+        git: { branch: "main" },
+      },
+    },
+    {
+      timestamp: iso(dec12),
+      type: "response_item",
+      payload: {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: "Optimize Postgres invoice query index" }],
+      },
+    },
+    {
+      timestamp: iso(dec12 + 30_000),
+      type: "response_item",
+      payload: {
+        type: "message",
+        role: "assistant",
+        content: [
+          {
+            type: "output_text",
+            text: "Added composite partial index on invoices(account_id, created_at) reducing P99 from 410ms to 8ms.",
+          },
+        ],
+      },
+    },
+  ]);
+  fs.utimesSync(rolloutArchived, new Date(dec12), new Date(dec12));
+
+  // Unindexed legacy CLI-only rollout (NOT in state_5.sqlite)
+  const rolloutLegacy = path.join(
+    targetDir,
+    "sessions",
+    "2026",
+    "11",
+    "01",
+    `rollout-2026-11-01T09-00-00-${tidLegacyOnly}.jsonl`
+  );
+  writeJsonl(rolloutLegacy, [
+    {
+      timestamp: iso(ts(48)),
+      type: "session_meta",
+      payload: {
+        id: tidLegacyOnly,
+        cwd: "/Users/dev/projects/deep-swe",
+        originator: "codex_cli_rs",
+        cli_version: "0.98.0",
+        git: { branch: "exp/legacy" },
+      },
+    },
+    {
+      timestamp: iso(ts(48)),
+      type: "turn_context",
+      payload: { model: "gpt-5.2-codex" },
+    },
+    {
+      timestamp: iso(ts(48)),
+      type: "event_msg",
+      payload: {
+        type: "user_message",
+        message: "Legacy CLI rollout: debug Python wheel build on arm64",
+      },
+    },
+    {
+      timestamp: iso(ts(48) + 15_000),
+      type: "response_item",
+      payload: {
+        type: "function_call",
+        call_id: "call_leg_1",
+        name: "shell",
+        arguments: JSON.stringify({ command: "python -m build" }),
+      },
+    },
+    {
+      timestamp: iso(ts(48) + 20_000),
+      type: "response_item",
+      payload: {
+        type: "function_call_output",
+        call_id: "call_leg_1",
+        output: "Successfully built wheel-1.0.0-cp312-macosx_14_0_arm64.whl",
+      },
+    },
+  ]);
+  fs.utimesSync(rolloutLegacy, new Date(ts(48)), new Date(ts(48)));
+
+  // Per-thread visualizations/ and generated_images/ for tidUser
+  const vizDir = path.join(targetDir, "visualizations", "2026", "12", "17", tidUser);
+  fs.mkdirSync(vizDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(vizDir, "benchmark-report.html"),
+    "<html><body>Chart data</body></html>\n".repeat(600),
+    "utf8"
+  );
+  const genImgDir = path.join(targetDir, "generated_images", tidUser);
+  fs.mkdirSync(genImgDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(genImgDir, "arch-diagram.png"),
+    Buffer.alloc(24_000, 0x42)
+  );
+
+  // 3. state_5.sqlite
+  const stateDb = await openSqlite(path.join(targetDir, "state_5.sqlite"), {
+    readonly: false,
+    create: true,
+  });
+  try {
+    stateDb.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE threads (
+        id TEXT PRIMARY KEY,
+        rollout_path TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        created_at_ms INTEGER,
+        updated_at_ms INTEGER,
+        source TEXT NOT NULL,
+        thread_source TEXT,
+        model_provider TEXT NOT NULL,
+        model TEXT,
+        cwd TEXT NOT NULL,
+        title TEXT NOT NULL,
+        name TEXT,
+        preview TEXT,
+        first_user_message TEXT NOT NULL DEFAULT '',
+        tokens_used INTEGER NOT NULL DEFAULT 0,
+        archived INTEGER NOT NULL DEFAULT 0,
+        archived_at INTEGER,
+        git_branch TEXT,
+        cli_version TEXT NOT NULL DEFAULT '',
+        agent_nickname TEXT,
+        agent_role TEXT,
+        originator TEXT,
+        attached_thread_parent_id TEXT
+      );
+      CREATE TABLE thread_spawn_edges (
+        parent_thread_id TEXT NOT NULL,
+        child_thread_id TEXT NOT NULL PRIMARY KEY,
+        status TEXT NOT NULL
+      );
+      CREATE TABLE thread_attachments (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        attachment_type TEXT NOT NULL,
+        identity_key TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE thread_read_receipts (
+        thread_id TEXT PRIMARY KEY NOT NULL,
+        revision TEXT NOT NULL
+      );
+    `);
+
+    stateDb.run(
+      `INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+      tidUser,
+      rolloutUser,
+      sec(ts(2, -3)),
+      sec(ts(2)),
+      ts(2, -3),
+      ts(2),
+      "vscode",
+      "user",
+      "openai",
+      "gpt-6.1-sol",
+      "/Users/dev/projects/acme-web",
+      "Build automated benchmark visualizer and export charts",
+      "Benchmark visualizer & chart exports",
+      "Build automated benchmark visualizer",
+      "Build automated benchmark visualizer and export charts",
+      184000,
+      0,
+      null,
+      "feat/codex-support",
+      "0.144.2",
+      null,
+      null,
+      "Codex Desktop"
+    );
+
+    stateDb.run(
+      `INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+      tidSub,
+      rolloutSub,
+      sec(ts(2, -2)),
+      sec(ts(2, -2)),
+      ts(2, -2),
+      ts(2, -2),
+      JSON.stringify({
+        subagent: {
+          thread_spawn: {
+            parent_thread_id: tidUser,
+            depth: 1,
+            agent_nickname: "Maxwell",
+          },
+        },
+      }),
+      "subagent",
+      "openai",
+      "gpt-6.1-sol",
+      "/Users/dev/projects/acme-web",
+      "Subagent: audit chart rendering pipeline",
+      "Audit chart rendering pipeline",
+      "Audit chart rendering pipeline",
+      "Audit chart rendering pipeline",
+      24000,
+      0,
+      null,
+      "feat/codex-support",
+      "0.144.2",
+      "Maxwell",
+      "explorer",
+      "Codex Desktop"
+    );
+
+    stateDb.run(
+      `INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+      tidGuardian,
+      rolloutGuardian,
+      sec(ts(2, -1)),
+      sec(ts(2, -1)),
+      ts(2, -1),
+      ts(2, -1),
+      JSON.stringify({ subagent: { other: "guardian" } }),
+      "guardian_review",
+      "openai",
+      "codex-auto-review",
+      "/Users/dev/projects/acme-web",
+      "Guardian review",
+      "Guardian review",
+      "Guardian review",
+      "",
+      8000,
+      0,
+      null,
+      "feat/codex-support",
+      "0.144.2",
+      null,
+      null,
+      "Codex Desktop"
+    );
+
+    stateDb.run(
+      `INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+      tidArchived,
+      rolloutArchived,
+      sec(dec12 - 3600_000),
+      sec(dec12),
+      dec12 - 3600_000,
+      dec12,
+      "vscode",
+      "user",
+      "openai",
+      "gpt-6.1-sol",
+      "/Users/dev/projects/billing-api",
+      "Optimize Postgres invoice query index",
+      "Postgres invoice index tuning",
+      "Optimize Postgres invoice query index",
+      "Optimize Postgres invoice query index",
+      52000,
+      1,
+      sec(dec12 + 3600_000),
+      "main",
+      "0.141.0",
+      null,
+      null,
+      "vscode"
+    );
+
+    stateDb.run(
+      `INSERT INTO thread_spawn_edges VALUES (?, ?, 'open')`,
+      tidUser,
+      tidSub
+    );
+    stateDb.run(
+      `INSERT INTO thread_attachments VALUES ('att_1', ?, 'pull_request', 'pr#1', '{}', ?)`,
+      tidUser,
+      sec(ts(2))
+    );
+    stateDb.run(`INSERT INTO thread_read_receipts VALUES (?, 'rev_1')`, tidUser);
+  } finally {
+    stateDb.close();
+  }
+
+  // 4. thread_history_1.sqlite (with rich items for tidUser + orphaned rows for tidOrphan)
+  const histDb = await openSqlite(
+    path.join(targetDir, "thread_history_1.sqlite"),
+    { readonly: false, create: true }
+  );
+  try {
+    histDb.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE thread_history_projection_state (
+        thread_id TEXT PRIMARY KEY,
+        next_rollout_byte_offset INTEGER NOT NULL,
+        next_rollout_ordinal INTEGER NOT NULL
+      );
+      CREATE TABLE thread_turns (
+        thread_id TEXT NOT NULL,
+        turn_id TEXT NOT NULL,
+        rollout_ordinal INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        PRIMARY KEY (thread_id, turn_id)
+      );
+      CREATE TABLE thread_items (
+        thread_id TEXT NOT NULL,
+        turn_id TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        rollout_ordinal INTEGER NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        item_json TEXT NOT NULL,
+        item_type TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (thread_id, turn_id, item_id)
+      );
+      CREATE TABLE thread_realtime_items (
+        thread_id TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        rollout_ordinal INTEGER NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        item_type TEXT NOT NULL,
+        item_json TEXT NOT NULL,
+        PRIMARY KEY (thread_id, item_id)
+      );
+    `);
+
+    histDb.run(
+      `INSERT INTO thread_history_projection_state VALUES (?, 12000, 5)`,
+      tidUser
+    );
+    histDb.run(
+      `INSERT INTO thread_turns VALUES (?, 'turn_1', 1, 'completed')`,
+      tidUser
+    );
+    histDb.run(
+      `INSERT INTO thread_items VALUES (?, 'turn_1', 'item_1', 1, ?, ?, 'userMessage')`,
+      tidUser,
+      ts(2, -3),
+      JSON.stringify({
+        type: "userMessage",
+        id: "item_1",
+        content: [
+          {
+            type: "text",
+            text: "Build automated benchmark visualizer and export charts",
+          },
+        ],
+      })
+    );
+    histDb.run(
+      `INSERT INTO thread_items VALUES (?, 'turn_1', 'item_2', 2, ?, ?, 'reasoning')`,
+      tidUser,
+      ts(2, -2),
+      JSON.stringify({
+        type: "reasoning",
+        id: "item_2",
+        summary: ["Inspecting benchmark JSON files and generating HTML report."],
+      })
+    );
+    histDb.run(
+      `INSERT INTO thread_items VALUES (?, 'turn_1', 'item_3', 3, ?, ?, 'commandExecution')`,
+      tidUser,
+      ts(2, -2),
+      JSON.stringify({
+        type: "commandExecution",
+        id: "item_3",
+        command: "pnpm bench:report",
+        status: "completed",
+        exitCode: 0,
+        aggregatedOutput: "Generated benchmark-report.html (14 charts)\n",
+      })
+    );
+    histDb.run(
+      `INSERT INTO thread_items VALUES (?, 'turn_1', 'item_4', 4, ?, ?, 'fileChange')`,
+      tidUser,
+      ts(2, -1),
+      JSON.stringify({
+        type: "fileChange",
+        id: "item_4",
+        status: "completed",
+        changes: [
+          {
+            path: "/Users/dev/projects/acme-web/scripts/bench-report.ts",
+            kind: { type: "update" },
+            diff: "@@ -1,3 +1,5 @@\n+export function renderCharts() {}",
+          },
+        ],
+      })
+    );
+    histDb.run(
+      `INSERT INTO thread_items VALUES (?, 'turn_1', 'item_5', 5, ?, ?, 'agentMessage')`,
+      tidUser,
+      ts(2),
+      JSON.stringify({
+        type: "agentMessage",
+        id: "item_5",
+        text: "Built the automated benchmark visualizer and exported all 14 SVG/HTML charts.",
+      })
+    );
+
+    // Orphaned thread in thread_history_1.sqlite (not in state_5.sqlite!)
+    histDb.run(
+      `INSERT INTO thread_history_projection_state VALUES (?, 9000, 2)`,
+      tidOrphan
+    );
+    histDb.run(
+      `INSERT INTO thread_turns VALUES (?, 'turn_orphan', 1, 'completed')`,
+      tidOrphan
+    );
+    histDb.run(
+      `INSERT INTO thread_items VALUES (?, 'turn_orphan', 'item_orphan', 1, ?, ?, 'commandExecution')`,
+      tidOrphan,
+      ts(50),
+      JSON.stringify({
+        type: "commandExecution",
+        command: "cargo test",
+        aggregatedOutput: "orphaned output ".repeat(500),
+      })
+    );
+  } finally {
+    histDb.close();
+  }
+
+  // 5. logs_2.sqlite + queue_1.sqlite (with reclaimable freelist!) + memories_1.sqlite (protected!)
+  const logsDb = await openSqlite(path.join(targetDir, "logs_2.sqlite"), {
+    readonly: false,
+    create: true,
+  });
+  try {
+    logsDb.exec(`
+      CREATE TABLE logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts INTEGER NOT NULL,
+        level TEXT NOT NULL,
+        target TEXT NOT NULL,
+        feedback_log_body TEXT,
+        thread_id TEXT
+      );
+    `);
+    for (let i = 0; i < 60; i++) {
+      logsDb.run(
+        `INSERT INTO logs (ts, level, target, feedback_log_body, thread_id) VALUES (?, 'TRACE', 'codex_mcp', ?, ?)`,
+        sec(ts(1)) + i,
+        "trace diagnostic log payload ".repeat(30),
+        i < 10 ? tidUser : tidOrphan
+      );
+    }
+  } finally {
+    logsDb.close();
+  }
+
+  const queueDb = await openSqlite(path.join(targetDir, "queue_1.sqlite"), {
+    readonly: false,
+    create: true,
+  });
+  try {
+    queueDb.exec(`
+      CREATE TABLE queued_items (
+        id TEXT PRIMARY KEY NOT NULL,
+        thread_id TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        queue_order INTEGER NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      );
+      CREATE TABLE queued_thread_revisions (
+        revision INTEGER PRIMARY KEY AUTOINCREMENT,
+        thread_id TEXT NOT NULL UNIQUE
+      );
+    `);
+    // Populate then delete rows to simulate real-world queue_1.sqlite freelist bloat
+    for (let i = 0; i < 50; i++) {
+      queueDb.run(
+        `INSERT INTO queued_items VALUES (?, ?, ?, ?, ?, ?)`,
+        `q_${i}`,
+        tidOrphan,
+        "queued payload ".repeat(200),
+        i,
+        ts(10),
+        ts(10)
+      );
+    }
+    queueDb.run(`DELETE FROM queued_items`);
+    queueDb.run(`INSERT INTO queued_thread_revisions (thread_id) VALUES (?)`, tidUser);
+  } finally {
+    queueDb.close();
+  }
+
+  const memDb = await openSqlite(path.join(targetDir, "memories_1.sqlite"), {
+    readonly: false,
+    create: true,
+  });
+  try {
+    memDb.exec(`
+      CREATE TABLE stage1_outputs (
+        thread_id TEXT PRIMARY KEY,
+        raw_memory TEXT NOT NULL
+      );
+    `);
+    memDb.run(
+      `INSERT INTO stage1_outputs VALUES (?, 'Important preserved memory')`,
+      tidUser
+    );
+  } finally {
+    memDb.close();
+  }
+
+  // 6. session_index.jsonl & history.jsonl (with live + orphaned lines)
+  writeJsonl(path.join(targetDir, "session_index.jsonl"), [
+    { id: tidUser, thread_name: "Benchmark visualizer & chart exports", updated_at: iso(ts(2)) },
+    { id: tidArchived, thread_name: "Postgres invoice index tuning", updated_at: iso(dec12) },
+    { id: tidOrphan, thread_name: "Deleted old thread", updated_at: iso(ts(60)) },
+  ]);
+  writeJsonl(path.join(targetDir, "history.jsonl"), [
+    { session_id: tidUser, ts: sec(ts(2)), text: "Build automated benchmark visualizer" },
+    { session_id: tidOrphan, ts: sec(ts(60)), text: "Orphaned codex prompt" },
+  ]);
+
+  // 7. Auxiliary caches & stale global-state tmp file
+  fs.mkdirSync(path.join(targetDir, ".tmp"), { recursive: true });
+  fs.writeFileSync(
+    path.join(targetDir, ".tmp", "scratch-dump.txt"),
+    "tmp cache data\n".repeat(400),
+    "utf8"
+  );
+  fs.mkdirSync(path.join(targetDir, "cache"), { recursive: true });
+  fs.writeFileSync(
+    path.join(targetDir, "cache", "models-cache.bin"),
+    Buffer.alloc(16_000, 0x33)
+  );
+  fs.mkdirSync(path.join(targetDir, "shell_snapshots"), { recursive: true });
+  fs.writeFileSync(
+    path.join(targetDir, "shell_snapshots", "zsh-001.sh"),
+    "export PATH=/usr/bin\n".repeat(80),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(targetDir, "..codex-global-state.json.tmp-1784350822363-demo"),
+    JSON.stringify({ stale: true }).repeat(100),
+    "utf8"
+  );
+
+  return targetDir;
+}
