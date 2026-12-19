@@ -1,104 +1,98 @@
-# TrajPrune (`trajprune`)
+# TrajPrune
 
 [![CI](https://github.com/rshu/TrajPrune/actions/workflows/ci.yml/badge.svg)](https://github.com/rshu/TrajPrune/actions/workflows/ci.yml)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D22.5-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
-[![Bun](https://img.shields.io/badge/bun-compatible-fbf0df?logo=bun&logoColor=14151a)](https://bun.sh/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![SQLite](https://img.shields.io/badge/SQLite-zero--native--deps-003B57?logo=sqlite&logoColor=white)](#supported-coding-agents--storage-formats)
-[![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b.svg)](LICENSE)
+[![GitHub Release](https://img.shields.io/github/v/release/rshu/TrajPrune)](https://github.com/rshu/TrajPrune/releases)
+[![PyPI](https://img.shields.io/pypi/v/trajprune)](https://pypi.org/project/trajprune/)
+[![Homebrew](https://img.shields.io/badge/Homebrew-rshu%2Ftrajprune-FBB040?logo=homebrew&logoColor=white)](https://github.com/rshu/homebrew-trajprune)
+[![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b.svg)](https://github.com/rshu/TrajPrune/blob/main/LICENSE)
 
-A local Web UI and CLI to **inspect, filter by flexible date ranges, prune subagent bloat, and safely clean up local coding agent sessions**—supporting **OpenCode (1.x & 2.x)**, **Claude Code (1.x & 2.x)**, and **OpenAI Codex (CLI & Desktop)** side by side.
+Inspect, filter, and safely prune local coding-agent sessions across **OpenCode (1.x & 2.x)**, **Claude Code**, and **OpenAI Codex** in a single local Web UI and CLI. Built with zero native SQLite dependencies (`node:sqlite` on Node.js 22.5+ or `bun:sqlite` on Bun).
 
-Built with **zero native SQLite compilation dependencies** (uses built-in `bun:sqlite` on Bun or `node:sqlite` on Node.js 22.5+).
+## Install
 
-## Supported Coding Agents & Storage Formats
+### PyPI (`uvx` / `pip` / `pipx`)
 
-| Agent / Generation | Location / Schema | What gets cleaned |
-| :--- | :--- | :--- |
-| **OpenCode Early 1.x (JSON)** | `~/.local/share/opencode/storage/` (`session/`, `message/`, `part/`, `session_diff/`) | Session JSON, message folder, per-message `part/` folders, `session_diff/<id>.json`, empty parent dirs |
-| **OpenCode Later 1.x (SQLite v1)** | `opencode.db` (`session`, `message`, `part`, plus `todo`/`session_share` if present) | Cascading transactional deletes across v1 tables via runtime schema introspection |
-| **OpenCode 2.x (SQLite v2)** | `opencode.db` (`session_v2`, `session_message`, `session_part`, `event` + `event_sequence`) | Cascading deletes across v2 tables **plus** matching `event` / `event_sequence` rows (`aggregate_id`) and orphaned session event cleanup |
-| **Claude Code (1.x & 2.x)** | `~/.claude/projects/<encoded-cwd>/` (or `$CLAUDE_CONFIG_DIR`) | Full per-session cleanup (`<uuid>.jsonl`, `<uuid>/subagents/`, `tool-results/`, `workflows/`, legacy root `agent-*.jsonl`, `file-history/<uuid>/`, `session-env/<uuid>/`, `todos/<uuid>*`, `tasks/<uuid>/`, `debug/<uuid>.txt`, atomic `sessions-index.json` + optional `history.jsonl` filtering) **or non-destructive bloat pruning** (remove `subagents/` + `tool-results/` while preserving main `.jsonl` transcripts). **`memory/` is always protected.** |
-| **Codex (CLI & Desktop)** | `~/.codex/` (or `$CODEX_HOME`): `state_*.sqlite`, `thread_history_*.sqlite`, `sessions/` (`.jsonl` & `.jsonl.zst`), `archived_sessions/`, `session_index.jsonl`, `visualizations/`, `generated_images/` | Transactional deletes across `state_*.sqlite` (`threads`, `thread_spawn_edges`, `thread_attachments`, `thread_read_receipts`), `thread_history_*.sqlite` (`thread_items`, `thread_turns`, projection state), companion `logs_*.sqlite`/`queue_*.sqlite`/`turn_metadata_*.sqlite`/`goals_*.sqlite` rows, `.jsonl`/`.jsonl.zst` rollouts, per-thread `visualizations/` & `generated_images/`, and atomic `session_index.jsonl`/`history.jsonl` filtering. **`memories/`, `memories_*.sqlite`, and `worktrees/` are always protected.** |
+Ships with a bundled Node.js runtime (`nodejs-wheel-binaries>=22.5`), so no separate Node.js installation is required.
 
-## Key Features
+```sh
+# Run without installing
+uvx trajprune
 
-- **Multi-Agent Switcher & Scalable Workspace**
-  - Switch cleanly between **All Agents**, **OpenCode**, **Claude Code**, and **Codex** with per-agent overview cards, collapsible multi-directory configuration (`--opencode-dir`, `--claude-dir`, `--codex-dir`), and agent-tabbed maintenance tools
-- **Codex Full-Stack Cleanup & Role Filtering**
-  - Separates primary **User threads** from spawned **Subagents** and automated **Guardian review** threads with one-click filtering
-  - Handles modern versioned SQLite databases (`state_5.sqlite`, `thread_history_1.sqlite`, `logs_2.sqlite`, `queue_1.sqlite`), Zstandard-compressed rollouts (`.jsonl.zst`), `archived_sessions/`, AND legacy unindexed CLI-only rollouts
-  - Maintenance actions to **VACUUM** fragmented Codex SQLite DBs (e.g. `queue_*.sqlite` freelist), truncate `logs_*.sqlite`, purge orphaned `thread_history_*.sqlite` rows, prune orphaned `session_index.jsonl` entries, and clear `.tmp/`, `cache/`, `shell_snapshots/`, and stale global-state temp files
-- **Claude Code Non-Destructive Bloat Pruning & Orphan Maintenance**
-  - Prune `subagents/` and spilled `tool-results/` on selected sessions or globally while keeping main `.jsonl` transcripts, `custom-title.json`, and `file-history/` checkpoints intact
-  - Clean orphaned `session-env/`, `file-history/`, `history.jsonl` prompt lines, and auxiliary caches (`paste-cache/`, `shell-snapshots/`, `debug/`)
-  - Reads `~/.claude/sessions/<pid>.json` with PID liveness checks to protect actively running Claude sessions
-- **Flexible Date & Range Filtering + Fast Range Selection**
-  - **Last N days**, **Older than N days**, **Custom Date Ranges** (inclusive to end-of-day), and **Inside / Outside Range** toggle
-  - Filter by storage backend, project directory, git branch, thread role (`Root / User`, `Subagents`, `Guardian reviews`), archive status, minimum size (`100 KB` up to `500 MB`), or free-text search
-  - Desktop-grade **Shift + Click** and **Shift + ↑/↓** range selection with live hover preview, `⌘/Ctrl + Click` multi-select, `Space` toggle, `⌘/Ctrl + A` select all, cross-tab hidden-selection indicator, and smooth pagination
-- **Split-Pane Session Peek Drawer & Light/Dark Theme**
-  - Instant indexed peeks on multi-GB SQLite databases (`opencode.db` and `thread_history_*.sqlite`) and streaming peeks on huge `.jsonl` / `.jsonl.zst` transcripts, with collapsible reasoning & tool blocks, real file diffs, companion storage breakdowns, and JSON export
-- **Safety Guardrails & Per-Agent Backup Management**
-  - Binds strictly to `127.0.0.1` with per-session CSRF token protection
-  - Detects running OpenCode, Claude Code, and Codex processes before mutating live data
-  - Automatic safety backups into `.trajprune-backups/` (also reads legacy `.agent-cleaner-backups/` and `.opencode-cleaner-backups/`) with in-app multi-select backup cleanup per agent
-
-## Quick Start
-
-### Try with Synthetic Demo Data (Risk-Free)
-```bash
-bun install
-bun run build
-bun run demo
+# Or install globally
+pip install trajprune
 ```
-`--demo` creates a temporary workspace containing synthetic **OpenCode (1.x/2.x)**, **Claude Code**, and **Codex** datasets and cleans it up automatically when you press `Ctrl+C`.
 
-### Run on Your Real Agent Storage
-```bash
-# Build once
-npm install
-npm run build
+### Homebrew (macOS & Linux)
 
-# Launch Web UI pointing at ~/.local/share/opencode, ~/.claude, and ~/.codex
+Register the tap once, trust the formula on Homebrew 6 or later, then install:
+
+```sh
+brew tap rshu/trajprune
+brew trust --formula rshu/trajprune/trajprune
+brew install trajprune
+```
+
+Upgrade later with `brew update && brew upgrade trajprune`.
+
+### GitHub Releases
+
+Download `trajprune-vX.Y.Z.tar.gz` and `SHA256SUMS.txt` from [Releases](https://github.com/rshu/TrajPrune/releases), verify the checksum, and run with Node.js 22.5+ or Bun:
+
+```sh
+tar -xzf trajprune-vX.Y.Z.tar.gz
+node trajprune-vX.Y.Z/dist/server/cli.js
+```
+
+### From source
+
+```sh
+git clone https://github.com/rshu/TrajPrune.git
+cd TrajPrune
+bun install && bun run build
 node dist/server/cli.js
-
-# Or customize any directory
-node dist/server/cli.js \
-  --opencode-dir /path/to/opencode \
-  --claude-dir /path/to/claude \
-  --codex-dir /path/to/codex \
-  --port 4317
 ```
 
-### CLI Options
-```text
--d, --opencode-dir <path>  OpenCode data directory (default: ~/.local/share/opencode; alias: --dir)
-    --claude-dir <path>    Claude Code directory (default: $CLAUDE_CONFIG_DIR or ~/.claude)
-    --codex-dir <path>     Codex directory (default: $CODEX_HOME or ~/.codex)
--p, --port <port>          Local HTTP port on 127.0.0.1 (default: 4317)
-    --no-open              Do not automatically open the browser
-    --demo                 Launch with synthetic OpenCode + Claude Code + Codex datasets
--v, --version              Print version
--h, --help                 Show help
+## Quickstart
+
+```sh
+# Launch the local Web UI on http://127.0.0.1:4317
+trajprune
+
+# Try safely with synthetic OpenCode, Claude Code, and Codex data
+trajprune --demo
+
+# Override default agent directories or port
+trajprune --opencode-dir ~/.local/share/opencode --claude-dir ~/.claude --codex-dir ~/.codex --port 4317
 ```
-*(Installs `trajprune` with legacy `opencode-cleaner` bin alias.)*
+
+Run `trajprune --help` for all CLI flags.
+
+## Supported Agents
+
+| Agent | Default Path | What TrajPrune Manages | Always Protected |
+| :--- | :--- | :--- | :--- |
+| **OpenCode** (1.x & 2.x) | `~/.local/share/opencode` | Legacy JSON `storage/`, `opencode.db` (v1 & v2 tables + `event` log), orphan events, logs, `VACUUM` | Global & project event aggregates |
+| **Claude Code** | `$CLAUDE_CONFIG_DIR` or `~/.claude` | Full session cleanup or non-destructive bloat pruning (`subagents/`, `tool-results/`), orphan envs/history, caches | `memory/`, PID-locked active sessions |
+| **Codex** (CLI & Desktop) | `$CODEX_HOME` or `~/.codex` | Versioned SQLite DBs, `.jsonl`/`.jsonl.zst` rollouts (including rotated segments), visualizations/images, subagent & Guardian filters, `VACUUM` | `memories/`, `memories_*.sqlite`, `worktrees/` |
+
+See [docs/storage.md](https://github.com/rshu/TrajPrune/blob/main/docs/storage.md) for detailed storage schemas, tables, and maintenance actions.
+
+## Safety
+
+- **Local-only:** binds strictly to `127.0.0.1` with host/origin validation and a per-session CSRF token.
+- **Live-session guards:** detects running OpenCode, Claude Code, and Codex processes (plus active Claude PID locks) before mutating data.
+- **Automatic backups:** snapshots affected files to `.trajprune-backups/` before destructive operations, with selective per-agent backup cleanup in the UI.
 
 ## Development
 
-```bash
+```sh
 bun install
-
-# Terminal 1: local API server (watch mode)
-bun run dev:server
-
-# Terminal 2: Vite React dev server (proxies /api -> 127.0.0.1:4317)
-bun run dev:web
-
-# Typecheck & run automated tests
-bun run typecheck
-bun run test
+bun run dev:server   # local API server (watch mode)
+bun run dev:web      # Vite dev server (proxies /api -> 127.0.0.1:4317)
+bun run typecheck && bun run test
 ```
+
+See [docs/releasing.md](https://github.com/rshu/TrajPrune/blob/main/docs/releasing.md) for the GitHub Release, PyPI, and Homebrew release process.
 
 ## License
 

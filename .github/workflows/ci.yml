@@ -48,6 +48,35 @@ jobs:
           node dist/server/cli.js --version
           node dist/server/cli.js --help
 
+  packaging:
+    name: Release & PyPI packaging
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.28"
+
+      - name: Build and verify tarball + PyPI wheel/sdist
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+          npm run package:release
+          uv build --out-dir dist/pypi
+          uvx twine check --strict dist/pypi/*
+          wheel=$(ls dist/pypi/trajprune-*.whl | head -n 1)
+          uv run --no-project --with "$wheel" trajprune --version
+          uv run --no-project --with "$wheel" trajprune --help
+
   bun:
     name: Bun
     runs-on: ubuntu-latest

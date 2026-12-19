@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import pkg from "../../package.json" with { type: "json" };
 import {
   createClaudeDemoFixture,
   createCodexDemoFixture,
@@ -113,7 +114,7 @@ async function main(): Promise<void> {
     return;
   }
   if (args.version) {
-    console.log("trajprune 0.3.0");
+    console.log(`trajprune ${pkg.version}`);
     return;
   }
 

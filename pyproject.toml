@@ -1,0 +1,76 @@
+[build-system]
+# 1.27 is the first hatchling with PEP 639 license metadata.
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "trajprune"
+# Single source of truth checked against package.json by packaging/release.mjs.
+dynamic = ["version"]
+description = "Local Web UI and CLI to inspect, filter, and safely prune OpenCode (1.x & 2.x), Claude Code, and Codex sessions."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+authors = [{ name = "Rui Shu" }]
+keywords = [
+  "llm",
+  "agent",
+  "coding-agent",
+  "trajectory",
+  "cleanup",
+  "prune",
+  "opencode",
+  "claude-code",
+  "codex",
+  "sqlite",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Environment :: Web Environment",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Software Development :: Debuggers",
+  "Topic :: Utilities",
+]
+# Ships a bundled Node.js >=22.5 binary (with built-in node:sqlite and zstd) so
+# `pip install trajprune` and `uvx trajprune` work out of the box without a
+# system Node.js installation.
+dependencies = [
+  "nodejs-wheel-binaries>=22.5.0",
+]
+
+[project.scripts]
+trajprune = "trajprune.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/rshu/TrajPrune"
+Repository = "https://github.com/rshu/TrajPrune"
+Issues = "https://github.com/rshu/TrajPrune/issues"
+Releases = "https://github.com/rshu/TrajPrune/releases"
+
+[tool.hatch.version]
+path = "packaging/pypi/trajprune/__init__.py"
+
+[tool.hatch.build]
+# Include the pre-built JS CLI and static Web UI assets even though _dist/ is gitignored.
+artifacts = ["packaging/pypi/trajprune/_dist/**"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["packaging/pypi/trajprune"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/packaging/pypi/trajprune",
+  "/README.md",
+  "/LICENSE",
+  "/pyproject.toml",
+]

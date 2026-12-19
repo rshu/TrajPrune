@@ -1,0 +1,209 @@
+name: Release
+
+# Publishes a GitHub Release, pushes the `trajprune` wheel & sdist to PyPI via
+# Trusted Publishing (OIDC, no stored API token), and optionally triggers the
+# Homebrew tap formula update (`rshu/homebrew-trajprune`) when a `v*` tag is pushed.
+#
+# One-time setup:
+# 1. PyPI Trusted Publishing: on https://pypi.org/manage/account/publishing/, add
+#    owner `rshu`, repository `TrajPrune`, workflow `release.yml`, environment `pypi`.
+# 2. GitHub Environment: create environment `pypi` in `rshu/TrajPrune` Settings
+#    (optionally with required reviewers).
+# 3. Optional auto-dispatch to Homebrew tap: add a fine-grained PAT secret named
+#    `HOMEBREW_TAP_TOKEN` (Actions: Read & write on `rshu/homebrew-trajprune`).
+#    Without it, trigger `Update formula` manually in `rshu/homebrew-trajprune`.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and smoke-test release artifacts without publishing
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: "0.11.28"
+
+jobs:
+  build:
+    name: Build & verify release artifacts
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Verify version metadata
+        id: meta
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            node packaging/release.mjs --check-version --tag "${{ github.ref_name }}"
+          else
+            node packaging/release.mjs --check-version
+          fi
+          version=$(node -p "require('./package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install, typecheck, test, and build
+        run: |
+          npm install --no-audit --no-fund
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Package GitHub Release tarball and sync Python assets
+        id: pack
+        run: |
+          npm run package:release
+          sha=$(awk '{print $1}' dist/release/SHA256SUMS.txt)
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke-test release tarball
+        run: |
+          tmp=$(mktemp -d)
+          tar -xzf "dist/release/trajprune-v${{ steps.meta.outputs.version }}.tar.gz" -C "$tmp"
+          node "$tmp/trajprune-v${{ steps.meta.outputs.version }}/dist/server/cli.js" --version
+          node "$tmp/trajprune-v${{ steps.meta.outputs.version }}/dist/server/cli.js" --help
+          rm -rf "$tmp"
+
+      - name: Build PyPI wheel and sdist
+        run: uv build --out-dir dist/pypi
+
+      - name: Check PyPI metadata with twine
+        run: uvx twine check --strict dist/pypi/*
+
+      - name: Smoke-test built PyPI wheel in isolated environment
+        run: |
+          wheel=$(ls dist/pypi/trajprune-*.whl | head -n 1)
+          uv run --no-project --with "$wheel" trajprune --version
+          uv run --no-project --with "$wheel" trajprune --help
+          uv run --no-project --with "$wheel" python -c '
+          import json, subprocess, time, urllib.request
+          port = 44317
+          proc = subprocess.Popen(["trajprune", "--demo", "--no-open", "--port", str(port)])
+          try:
+              deadline = time.monotonic() + 20
+              while time.monotonic() < deadline:
+                  if proc.poll() is not None:
+                      raise RuntimeError(f"trajprune exited early with {proc.returncode}")
+                  try:
+                      with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/scan", timeout=2) as r:
+                          data = json.loads(r.read().decode("utf-8"))
+                          assert data["agents"]["opencode"]["sessionCount"] == 12
+                          assert data["agents"]["claude-code"]["sessionCount"] == 3
+                          assert data["agents"]["codex"]["sessionCount"] == 5
+                          print("PyPI wheel smoke check passed:", data["agents"]["codex"]["sessionCount"], "codex demo sessions")
+                          break
+                  except Exception:
+                      time.sleep(0.25)
+              else:
+                  raise RuntimeError("Timed out waiting for trajprune demo server")
+          finally:
+              proc.terminate()
+              proc.wait(timeout=10)
+          '
+
+      - name: Upload GitHub Release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: dist/release/
+          if-no-files-found: error
+
+      - name: Upload PyPI dist artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pypi-dist
+          path: dist/pypi/
+          if-no-files-found: error
+
+  github-release:
+    name: Create GitHub Release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dist/release/
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/release/trajprune-v*.tar.gz
+            dist/release/SHA256SUMS.txt
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs: [build, github-release]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/trajprune
+    permissions:
+      id-token: write
+    steps:
+      - name: Download PyPI dist
+        uses: actions/download-artifact@v4
+        with:
+          name: pypi-dist
+          path: dist/pypi/
+
+      - name: Publish via Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/pypi/
+
+  update-homebrew:
+    name: Dispatch Homebrew tap update
+    needs: [build, github-release]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger rshu/homebrew-trajprune formula update
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if [[ -n "$TAP_TOKEN" ]]; then
+            GH_TOKEN="$TAP_TOKEN" gh workflow run update.yml \
+              --repo rshu/homebrew-trajprune \
+              -f "version=$VERSION"
+            echo "Dispatched update.yml on rshu/homebrew-trajprune for v$VERSION." >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "HOMEBREW_TAP_TOKEN is not configured; skipped automatic tap dispatch."
+              echo ""
+              echo "Run the formula update manually:"
+              echo '```sh'
+              echo "gh workflow run update.yml --repo rshu/homebrew-trajprune -f version=$VERSION"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

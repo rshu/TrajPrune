@@ -27,6 +27,8 @@
     "build:web": "vite build",
     "build:server": "esbuild src/server/cli.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/server/cli.js --external:bun:sqlite --external:node:sqlite --banner:js=\"#!/usr/bin/env node\"",
     "build": "vite build && esbuild src/server/cli.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/server/cli.js --external:bun:sqlite --external:node:sqlite --banner:js=\"#!/usr/bin/env node\"",
+    "package:release": "node packaging/release.mjs",
+    "version:check": "node packaging/release.mjs --check-version",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.web.json --noEmit",
     "test": "vitest run",
     "start": "node dist/server/cli.js"
