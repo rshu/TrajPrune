@@ -1,6 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  isAbsoluteProjectPath,
+  normalizeProjectPath,
+} from "../shared/projects.js";
+import {
   parseSessionKey,
   type AgentId,
   type AgentSummaryInfo,
@@ -221,8 +225,16 @@ export async function scanWorkspace(
 
   const projectSet = new Set<string>();
   for (const s of sessions) {
-    if (s.directory) projectSet.add(s.directory);
-    else if (s.projectId) projectSet.add(s.projectId);
+    const dir = normalizeProjectPath(s.directory);
+    const pid = normalizeProjectPath(s.projectId);
+    if (dir) projectSet.add(dir);
+    else if (pid) projectSet.add(pid);
+  }
+  const projectDirectoryExists: Record<string, boolean> = {};
+  for (const proj of projectSet) {
+    if (isAbsoluteProjectPath(proj)) {
+      projectDirectoryExists[proj] = fs.existsSync(proj);
+    }
   }
 
   const migratedLegacyCount = opencodeSessions.filter(
@@ -329,6 +341,7 @@ export async function scanWorkspace(
     agents,
     sessions,
     projects: Array.from(projectSet).sort((a, b) => a.localeCompare(b)),
+    projectDirectoryExists,
   };
 }
 

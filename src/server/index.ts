@@ -3,6 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { normalizeProjectPath } from "../shared/projects.js";
 import type {
   DeleteBackupsRequest,
   DeleteRequest,
@@ -43,6 +44,7 @@ export interface ServerOptions {
   port?: number;
   host?: string;
   demoMode?: boolean;
+  initialProject?: string | null;
   staticDir?: string;
 }
 
@@ -141,6 +143,9 @@ export async function startServer(
       ? null
       : expandUserPath(options.codexDir ?? resolveDefaultCodexDir());
   const demoMode = options.demoMode ?? false;
+  const initialProject = options.initialProject
+    ? normalizeProjectPath(expandUserPath(options.initialProject))
+    : null;
   const token = crypto.randomBytes(24).toString("hex");
   const staticDir = resolveStaticDir(options.staticDir);
 
@@ -202,6 +207,7 @@ export async function startServer(
           defaultClaudeDir,
           codexDir: initialCodexDir ?? "",
           defaultCodexDir,
+          initialProject,
           demoMode,
         });
         return;

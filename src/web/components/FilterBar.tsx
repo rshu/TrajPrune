@@ -9,6 +9,7 @@ import {
   Search,
   X,
 } from "lucide-react";
+import type { ProjectSummary } from "../../shared/projects.js";
 import type {
   AgentId,
   DateFilterMode,
@@ -17,6 +18,7 @@ import type {
 } from "../../shared/types.js";
 import {
   describeDateFilter,
+  formatBytes,
   sourceLabel,
   toDateInputValue,
 } from "../utils/format.js";
@@ -24,7 +26,7 @@ import {
 interface Props {
   activeAgent: "all" | AgentId;
   filter: FilterParams;
-  projects: string[];
+  projects: ProjectSummary[];
   migratedLegacyCount: number;
   codexGuardianCount: number;
   hasCodexJsonl: boolean;
@@ -474,14 +476,15 @@ export function FilterBar({
             aria-label="Filter by project"
             value={filter.project ?? ""}
             onChange={(e) => update({ project: e.target.value || null })}
-            className={`${selectClass} max-w-[195px]`}
+            className={`${selectClass} max-w-[235px]`}
           >
             <option value="" className={optionClass}>
               All projects ({projects.length})
             </option>
             {projects.map((p) => (
-              <option key={p} value={p} className={optionClass}>
-                {p}
+              <option key={p.key} value={p.key} className={optionClass}>
+                {p.label} ({p.sessionCount} · {formatBytes(p.totalBytes)})
+                {p.directoryExists === false ? " [missing]" : ""}
               </option>
             ))}
           </select>

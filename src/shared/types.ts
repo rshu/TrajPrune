@@ -279,6 +279,8 @@ export interface ScanResponse {
   agents: Record<AgentId, AgentSummaryInfo>;
   sessions: SessionSummary[];
   projects: string[];
+  /** Map of normalized absolute project directory path -> whether it currently exists on disk. */
+  projectDirectoryExists?: Record<string, boolean>;
 }
 
 export interface FilterParams {

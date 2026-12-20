@@ -20,6 +20,7 @@ export interface BootstrapInfo {
   defaultClaudeDir: string;
   codexDir: string;
   defaultCodexDir: string;
+  initialProject?: string | null;
   demoMode: boolean;
 }
 

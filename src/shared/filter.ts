@@ -1,3 +1,8 @@
+import {
+  getSessionProjectKey,
+  normalizeProjectPath,
+  UNASSIGNED_PROJECT_KEY,
+} from "./projects.js";
 import type { FilterParams, SessionSummary } from "./types.js";
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -85,7 +90,11 @@ export function filterSessions(
       : null;
   const dateField = params.dateField ?? "timeUpdated";
   const search = params.search?.trim().toLowerCase() ?? "";
-  const project = params.project?.trim() ?? "";
+  const rawProject = params.project?.trim() ?? "";
+  const project =
+    rawProject === UNASSIGNED_PROJECT_KEY
+      ? UNASSIGNED_PROJECT_KEY
+      : normalizeProjectPath(rawProject);
 
   const filtered = sessions.filter((s) => {
     if (agentSet && !agentSet.has(s.agent)) return false;
@@ -95,9 +104,14 @@ export function filterSessions(
     if (!matchesDateFilter(ts, params)) return false;
 
     if (project) {
-      const matchDir = s.directory === project;
-      const matchProj = s.projectId === project;
-      if (!matchDir && !matchProj) return false;
+      if (project === UNASSIGNED_PROJECT_KEY) {
+        if (getSessionProjectKey(s) !== UNASSIGNED_PROJECT_KEY) return false;
+      } else {
+        const matchKey = getSessionProjectKey(s) === project;
+        const matchDir = normalizeProjectPath(s.directory) === project;
+        const matchProj = normalizeProjectPath(s.projectId) === project;
+        if (!matchKey && !matchDir && !matchProj) return false;
+      }
     }
 
     if (params.roleFilter === "root" && s.isSubagent) return false;

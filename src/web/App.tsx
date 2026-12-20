@@ -4,9 +4,11 @@ import {
   CheckCircle2,
   ChevronDown,
   Cpu,
+  FolderKanban,
   FolderOpen,
   LayoutGrid,
   Layers,
+  List,
   Loader2,
   Moon,
   RefreshCw,
@@ -17,6 +19,11 @@ import {
   X,
 } from "lucide-react";
 import { filterSessions } from "../shared/filter.js";
+import {
+  getSessionProjectKey,
+  groupSessionsByProject,
+  sortProjects,
+} from "../shared/projects.js";
 import {
   clearSelectionState,
   createSelectionState,
@@ -52,6 +59,7 @@ import {
 import { DeleteModal } from "./components/DeleteModal.js";
 import { FilterBar } from "./components/FilterBar.js";
 import { MaintenanceModal } from "./components/MaintenanceModal.js";
+import { ProjectsTable } from "./components/ProjectsTable.js";
 import { SessionPeekDrawer } from "./components/SessionPeekDrawer.js";
 import { SessionTable } from "./components/SessionTable.js";
 import { StorageOverviewCards } from "./components/StorageOverview.js";
@@ -83,6 +91,7 @@ interface Notice {
 
 type Theme = "dark" | "light";
 type AgentTab = "all" | AgentId;
+type WorkspaceView = "sessions" | "projects";
 
 function getInitialTheme(): Theme {
   if (typeof window === "undefined") return "dark";
@@ -101,6 +110,7 @@ function getInitialTheme(): Theme {
 export function App() {
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const [activeAgent, setActiveAgent] = useState<AgentTab>("all");
+  const [viewMode, setViewMode] = useState<WorkspaceView>("sessions");
 
   const [opencodeDir, setOpencodeDir] = useState("");
   const [claudeDir, setClaudeDir] = useState("");
@@ -134,6 +144,11 @@ export function App() {
   const [peekError, setPeekError] = useState<string | null>(null);
 
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteTargetKeys, setDeleteTargetKeys] = useState<Set<string> | null>(
+    null
+  );
+  const [deleteInitialMode, setDeleteInitialMode] =
+    useState<DeleteMode>("delete");
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [maintenanceOpen, setMaintenanceOpen] = useState(false);
   const [maintenanceAgent, setMaintenanceAgent] = useState<AgentId>("opencode");
@@ -192,6 +207,9 @@ export function App() {
         setClaudeDirInput(cc);
         setCodexDir(cx);
         setCodexDirInput(cx);
+        if (boot.initialProject) {
+          setFilter((prev) => ({ ...prev, project: boot.initialProject! }));
+        }
         await loadWorkspace({ opencodeDir: oc, claudeDir: cc, codexDir: cx });
       } catch (err) {
         setScanError(err instanceof Error ? err.message : String(err));
@@ -234,9 +252,7 @@ export function App() {
       let nextProject = prev.project ?? null;
       if (nextProject && scan && next !== "all") {
         const existsInTarget = scan.sessions.some(
-          (s) =>
-            s.agent === next &&
-            (s.directory === nextProject || s.projectId === nextProject)
+          (s) => s.agent === next && getSessionProjectKey(s) === nextProject
         );
         if (!existsInTarget) nextProject = null;
       }
@@ -266,13 +282,15 @@ export function App() {
   }, [scan, activeAgent]);
 
   const scopedProjects = useMemo(() => {
-    const set = new Set<string>();
-    for (const s of agentScopedSessions) {
-      if (s.directory) set.add(s.directory);
-      else if (s.projectId) set.add(s.projectId);
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [agentScopedSessions]);
+    return sortProjects(
+      groupSessionsByProject(
+        agentScopedSessions,
+        scan?.projectDirectoryExists
+      ),
+      "totalBytes",
+      "desc"
+    );
+  }, [agentScopedSessions, scan?.projectDirectoryExists]);
 
   const effectiveFilter = useMemo<FilterParams>(
     () => ({
@@ -286,6 +304,41 @@ export function App() {
     if (!scan) return [];
     return filterSessions(scan.sessions, effectiveFilter);
   }, [scan, effectiveFilter]);
+
+  // Projects view groups all sessions matching active agent/date/role/size/search filters
+  // (ignoring only the single-project dropdown filter so all matching projects stay visible).
+  const projectsViewSummaries = useMemo(() => {
+    if (!scan) return [];
+    const baseSessions = filterSessions(scan.sessions, {
+      ...effectiveFilter,
+      project: null,
+    });
+    return sortProjects(
+      groupSessionsByProject(baseSessions, scan.projectDirectoryExists),
+      "totalBytes",
+      "desc"
+    );
+  }, [scan, effectiveFilter]);
+
+  const missingProjectCount = useMemo(
+    () =>
+      projectsViewSummaries.filter((p) => p.directoryExists === false).length,
+    [projectsViewSummaries]
+  );
+
+  const hasActiveNonProjectFilters = useMemo(
+    () =>
+      Boolean(
+        (filter.dateMode && filter.dateMode !== "all") ||
+          (filter.sources && filter.sources.length > 0) ||
+          filter.search?.trim() ||
+          (filter.roleFilter && filter.roleFilter !== "all") ||
+          (filter.archivedFilter && filter.archivedFilter !== "all") ||
+          filter.onlyLegacyDuplicates ||
+          filter.minBytes
+      ),
+    [filter]
+  );
 
   const orderedFilteredKeys = useMemo(
     () => filteredSessions.map((s) => s.key),
@@ -334,7 +387,7 @@ export function App() {
 
   // Keyboard navigation & Shift-range selection across the session table
   useEffect(() => {
-    if (deleteOpen || maintenanceOpen) return;
+    if (deleteOpen || maintenanceOpen || viewMode !== "sessions") return;
 
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -412,6 +465,7 @@ export function App() {
   }, [
     deleteOpen,
     maintenanceOpen,
+    viewMode,
     pathsPanelOpen,
     peekKey,
     selection,
@@ -528,6 +582,8 @@ export function App() {
     }
   };
 
+  const activeDeleteKeys = deleteTargetKeys ?? selectedKeys;
+
   const handleConfirmDelete = async (opts: {
     mode: DeleteMode;
     includeChildren: boolean;
@@ -541,7 +597,7 @@ export function App() {
     try {
       const res = await postDeleteSessions(
         {
-          keys: Array.from(selectedKeys),
+          keys: Array.from(activeDeleteKeys),
           ...opts,
         },
         { opencodeDir, claudeDir, codexDir }
@@ -592,7 +648,10 @@ export function App() {
             : undefined,
       });
       setDeleteOpen(false);
-      setSelection((prev) => clearSelectionState(prev));
+      if (deleteTargetKeys === null) {
+        setSelection((prev) => clearSelectionState(prev));
+      }
+      setDeleteTargetKeys(null);
       await loadWorkspace({ opencodeDir, claudeDir, codexDir });
     } catch (err) {
       setNotice({
@@ -1157,6 +1216,64 @@ export function App() {
                   </span>
                 </button>
               </div>
+
+              {/* Workspace View Switcher: Sessions vs Projects */}
+              <div
+                role="tablist"
+                aria-label="Workspace view"
+                className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 bg-white p-1 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80 dark:shadow-none"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === "sessions"}
+                  onClick={() => setViewMode("sessions")}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium transition ${
+                    viewMode === "sessions"
+                      ? "bg-zinc-900 text-white shadow-xs dark:bg-zinc-100 dark:text-zinc-950"
+                      : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                  }`}
+                >
+                  <List className="h-3.5 w-3.5" />
+                  <span>Sessions</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === "projects"}
+                  onClick={() => {
+                    setViewMode("projects");
+                    setPeekKey(null);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium transition ${
+                    viewMode === "projects"
+                      ? "bg-amber-600 text-white shadow-xs dark:bg-amber-500 dark:text-zinc-950"
+                      : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                  }`}
+                >
+                  <FolderKanban className="h-3.5 w-3.5" />
+                  <span>Projects</span>
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums ${
+                      viewMode === "projects"
+                        ? "bg-white/20 text-white dark:bg-zinc-950/15 dark:text-zinc-950"
+                        : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
+                    }`}
+                  >
+                    {projectsViewSummaries.length}
+                  </span>
+                  {missingProjectCount > 0 && viewMode !== "projects" && (
+                    <span
+                      title={`${missingProjectCount} project folder${
+                        missingProjectCount === 1 ? "" : "s"
+                      } missing on disk`}
+                      className="rounded-md bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
+                    >
+                      {missingProjectCount} missing
+                    </span>
+                  )}
+                </button>
+              </div>
             </div>
 
             <StorageOverviewCards
@@ -1192,79 +1309,102 @@ export function App() {
               onReset={() => setFilter(INITIAL_FILTER)}
             />
 
-            {/* Main Split Workspace: Table + Optional Peek Drawer */}
-            <div
-              className={`grid gap-4 ${
-                peekKey ? "grid-cols-1 lg:grid-cols-12" : "grid-cols-1"
-              }`}
-            >
-              <div className={peekKey ? "lg:col-span-7" : ""}>
-                <SessionTable
-                  sessions={filteredSessions}
-                  totalCount={agentScopedSessions.length}
-                  filterKey={tableFilterKey}
-                  selectedKeys={selectedKeys}
-                  selectedBytes={selectedBytes}
-                  anchorKey={selection.anchorKey}
-                  focusKey={selection.focusKey}
-                  anchorMode={selection.anchorMode}
-                  shiftHeld={shiftHeld}
-                  activePeekKey={peekKey}
-                  compact={Boolean(peekKey)}
-                  sortBy={filter.sortBy ?? "timeUpdated"}
-                  sortDir={filter.sortDir ?? "desc"}
-                  onSort={handleSort}
-                  onToggleSelect={handleToggleSelect}
-                  onRowClick={handleRowClick}
-                  onSelectAllFiltered={() =>
-                    setSelection((prev) =>
-                      selectKeysInView(prev, orderedFilteredKeys)
-                    )
-                  }
-                  onUnselectAllFiltered={() =>
-                    setSelection((prev) =>
-                      deselectKeysInView(prev, orderedFilteredKeys)
-                    )
-                  }
-                  onClearSelection={() =>
-                    setSelection((prev) => clearSelectionState(prev))
-                  }
-                  onInvertSelection={() =>
-                    setSelection((prev) =>
-                      invertSelectionKeys(prev, orderedFilteredKeys)
-                    )
-                  }
-                  onPeek={(k) => {
-                    setSelection((prev) => ({ ...prev, focusKey: k }));
-                    setPeekKey(k);
-                  }}
-                  onRequestDelete={() => setDeleteOpen(true)}
-                />
-              </div>
-
-              {peekKey && (
-                <div className="animate-occ-drawer h-[calc(100vh-5.75rem)] lg:sticky lg:top-[4.75rem] lg:col-span-5">
-                  <SessionPeekDrawer
-                    detail={peekDetail}
-                    loading={peekLoading}
-                    error={peekError}
-                    dataDir={opencodeDir}
-                    claudeDir={claudeDir}
-                    codexDir={codexDir}
-                    selected={selectedKeys.has(peekKey)}
-                    onToggleSelect={() =>
-                      handleToggleSelect(
-                        peekKey,
-                        false,
-                        filteredSessions.map((s) => s.key)
+            {/* Main Workspace: Projects View or Split Sessions Table + Peek Drawer */}
+            {viewMode === "projects" ? (
+              <ProjectsTable
+                projects={projectsViewSummaries}
+                activeProjectFilter={filter.project ?? null}
+                hasActiveFilters={hasActiveNonProjectFilters}
+                shiftHeld={shiftHeld}
+                onInspectProject={(projectKey) => {
+                  setFilter((prev) => ({ ...prev, project: projectKey }));
+                  setViewMode("sessions");
+                }}
+                onCleanSessions={(sessionKeys, mode) => {
+                  if (sessionKeys.length === 0) return;
+                  setDeleteTargetKeys(new Set(sessionKeys));
+                  setDeleteInitialMode(mode);
+                  setDeleteOpen(true);
+                }}
+              />
+            ) : (
+              <div
+                className={`grid gap-4 ${
+                  peekKey ? "grid-cols-1 lg:grid-cols-12" : "grid-cols-1"
+                }`}
+              >
+                <div className={peekKey ? "lg:col-span-7" : ""}>
+                  <SessionTable
+                    sessions={filteredSessions}
+                    totalCount={agentScopedSessions.length}
+                    filterKey={tableFilterKey}
+                    selectedKeys={selectedKeys}
+                    selectedBytes={selectedBytes}
+                    anchorKey={selection.anchorKey}
+                    focusKey={selection.focusKey}
+                    anchorMode={selection.anchorMode}
+                    shiftHeld={shiftHeld}
+                    activePeekKey={peekKey}
+                    compact={Boolean(peekKey)}
+                    sortBy={filter.sortBy ?? "timeUpdated"}
+                    sortDir={filter.sortDir ?? "desc"}
+                    onSort={handleSort}
+                    onToggleSelect={handleToggleSelect}
+                    onRowClick={handleRowClick}
+                    onSelectAllFiltered={() =>
+                      setSelection((prev) =>
+                        selectKeysInView(prev, orderedFilteredKeys)
                       )
                     }
-                    onPeekKey={(nextKey) => setPeekKey(nextKey)}
-                    onClose={() => setPeekKey(null)}
+                    onUnselectAllFiltered={() =>
+                      setSelection((prev) =>
+                        deselectKeysInView(prev, orderedFilteredKeys)
+                      )
+                    }
+                    onClearSelection={() =>
+                      setSelection((prev) => clearSelectionState(prev))
+                    }
+                    onInvertSelection={() =>
+                      setSelection((prev) =>
+                        invertSelectionKeys(prev, orderedFilteredKeys)
+                      )
+                    }
+                    onPeek={(k) => {
+                      setSelection((prev) => ({ ...prev, focusKey: k }));
+                      setPeekKey(k);
+                    }}
+                    onRequestDelete={() => {
+                      setDeleteTargetKeys(null);
+                      setDeleteInitialMode("delete");
+                      setDeleteOpen(true);
+                    }}
                   />
                 </div>
-              )}
-            </div>
+
+                {peekKey && (
+                  <div className="animate-occ-drawer h-[calc(100vh-5.75rem)] lg:sticky lg:top-[4.75rem] lg:col-span-5">
+                    <SessionPeekDrawer
+                      detail={peekDetail}
+                      loading={peekLoading}
+                      error={peekError}
+                      dataDir={opencodeDir}
+                      claudeDir={claudeDir}
+                      codexDir={codexDir}
+                      selected={selectedKeys.has(peekKey)}
+                      onToggleSelect={() =>
+                        handleToggleSelect(
+                          peekKey,
+                          false,
+                          filteredSessions.map((s) => s.key)
+                        )
+                      }
+                      onPeekKey={(nextKey) => setPeekKey(nextKey)}
+                      onClose={() => setPeekKey(null)}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
           </>
         )}
       </main>
@@ -1273,14 +1413,18 @@ export function App() {
         <>
           <DeleteModal
             open={deleteOpen}
+            initialMode={deleteInitialMode}
             allSessions={scan.sessions}
-            selectedKeys={selectedKeys}
+            selectedKeys={activeDeleteKeys}
             opencodeRunningProcesses={scan.overview.runningProcesses}
             codexRunningProcesses={scan.codexOverview.runningProcesses}
             busy={deleteBusy}
             onRecheckProcesses={handleRecheckProcesses}
             onConfirm={handleConfirmDelete}
-            onClose={() => setDeleteOpen(false)}
+            onClose={() => {
+              setDeleteOpen(false);
+              setDeleteTargetKeys(null);
+            }}
           />
           <MaintenanceModal
             open={maintenanceOpen}

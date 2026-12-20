@@ -20,6 +20,7 @@ interface CliArgs {
   opencodeDir?: string;
   claudeDir?: string;
   codexDir?: string;
+  project?: string;
   port: number;
   open: boolean;
   demo: boolean;
@@ -60,6 +61,10 @@ function parseArgs(argv: string[]): CliArgs {
       parsed.codexDir = argv[++i];
     } else if (arg.startsWith("--codex-dir=")) {
       parsed.codexDir = arg.slice("--codex-dir=".length);
+    } else if (arg === "--project") {
+      parsed.project = argv[++i];
+    } else if (arg.startsWith("--project=")) {
+      parsed.project = arg.slice("--project=".length);
     } else if (arg === "--port" || arg === "-p") {
       const p = Number(argv[++i]);
       if (Number.isFinite(p) && p >= 0 && p <= 65535) parsed.port = p;
@@ -82,6 +87,7 @@ Options:
   -d, --opencode-dir <path>  OpenCode data directory (default: ~/.local/share/opencode)
       --claude-dir <path>    Claude Code directory (default: $CLAUDE_CONFIG_DIR or ~/.claude)
       --codex-dir <path>     Codex directory (default: $CODEX_HOME or ~/.codex)
+      --project <path>       Pre-filter UI to a specific project directory (e.g. .)
   -p, --port <port>          Local HTTP port to bind on 127.0.0.1 (default: 4317)
       --no-open              Do not automatically open the browser
       --demo                 Launch with synthetic OpenCode + Claude Code + Codex datasets
@@ -139,10 +145,15 @@ async function main(): Promise<void> {
     await createCodexDemoFixture(codexDir);
   }
 
+  const initialProject = args.project
+    ? expandUserPath(args.project)
+    : null;
+
   const running = await startServer({
     dataDir,
     claudeDir,
     codexDir,
+    initialProject,
     port: args.port,
     demoMode: args.demo,
   });
@@ -153,6 +164,9 @@ async function main(): Promise<void> {
   console.log(`  OpenCode:     ${running.dataDir}`);
   console.log(`  Claude Code:  ${running.claudeDir ?? "(disabled)"}`);
   console.log(`  Codex:        ${running.codexDir ?? "(disabled)"}`);
+  if (initialProject) {
+    console.log(`  Project:      ${initialProject}`);
+  }
   if (args.demo) {
     console.log(
       "  Mode:         DEMO (synthetic OpenCode + Claude Code + Codex sessions)"

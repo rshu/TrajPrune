@@ -42,6 +42,7 @@ async function setupServer(): Promise<{
     dataDir: opencodeDir,
     claudeDir,
     codexDir,
+    initialProject: "/Users/dev/projects/acme-web/",
     port: 0,
     demoMode: true,
   });
@@ -64,11 +65,13 @@ describe("Local HTTP API (OpenCode + Claude Code + Codex)", () => {
       opencodeDir: string;
       claudeDir: string;
       codexDir: string;
+      initialProject: string | null;
     };
     expect(boot.token).toBe(server.token);
     expect(boot.demoMode).toBe(true);
     expect(boot.claudeDir).toBe(claudeDir);
     expect(boot.codexDir).toBe(codexDir);
+    expect(boot.initialProject).toBe("/Users/dev/projects/acme-web");
 
     const scan = (await (
       await fetch(`${server.url}/api/scan`)
@@ -77,6 +80,10 @@ describe("Local HTTP API (OpenCode + Claude Code + Codex)", () => {
     expect(scan.agents["claude-code"].sessionCount).toBe(3);
     expect(scan.agents.codex.sessionCount).toBe(5);
     expect(scan.sessions.length).toBe(20);
+    expect(scan.projectDirectoryExists).toBeDefined();
+    expect(
+      scan.projectDirectoryExists?.["/Users/dev/projects/acme-web"]
+    ).toBe(false);
 
     // Peek OpenCode, Claude Code, and Codex sessions
     const peekOc = (await (

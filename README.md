@@ -1,10 +1,11 @@
 # TrajPrune
 
 [![CI](https://github.com/rshu/TrajPrune/actions/workflows/ci.yml/badge.svg)](https://github.com/rshu/TrajPrune/actions/workflows/ci.yml)
-[![GitHub Release](https://img.shields.io/github/v/release/rshu/TrajPrune)](https://github.com/rshu/TrajPrune/releases)
-[![PyPI](https://img.shields.io/pypi/v/trajprune)](https://pypi.org/project/trajprune/)
-[![Homebrew](https://img.shields.io/badge/Homebrew-rshu%2Ftrajprune-FBB040?logo=homebrew&logoColor=white)](https://github.com/rshu/homebrew-trajprune)
-[![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b.svg)](https://github.com/rshu/TrajPrune/blob/main/LICENSE)
+[![GitHub Release](https://img.shields.io/github/v/release/rshu/TrajPrune?color=8b5cf6&logo=github)](https://github.com/rshu/TrajPrune/releases)
+[![PyPI](https://img.shields.io/pypi/v/trajprune?color=2563eb&logo=pypi&logoColor=white)](https://pypi.org/project/trajprune/)
+[![Downloads](https://img.shields.io/pypi/dm/trajprune?color=0d9488&label=downloads)](https://pypistats.org/packages/trajprune)
+[![Homebrew](https://img.shields.io/badge/Homebrew-rshu%2Ftrajprune-f59e0b?logo=homebrew&logoColor=white)](https://github.com/rshu/homebrew-trajprune)
+[![License: MIT](https://img.shields.io/badge/License-MIT-64748b)](https://github.com/rshu/TrajPrune/blob/main/LICENSE)
 
 Inspect, filter, and safely prune local coding-agent sessions across **OpenCode (1.x & 2.x)**, **Claude Code**, and **OpenAI Codex** in a single local Web UI and CLI. Built with zero native SQLite dependencies (`node:sqlite` on Node.js 22.5+ or `bun:sqlite` on Bun).
 
@@ -57,6 +58,9 @@ node dist/server/cli.js
 ```sh
 # Launch the local Web UI on http://127.0.0.1:4317
 trajprune
+
+# Scope directly to the current project directory
+trajprune --project .
 
 # Try safely with synthetic OpenCode, Claude Code, and Codex data
 trajprune --demo

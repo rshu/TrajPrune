@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  Folder,
   Loader2,
   RefreshCw,
   Scissors,
@@ -8,6 +9,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { groupSessionsByProject } from "../../shared/projects.js";
 import type {
   DeleteMode,
   RunningProcessInfo,
@@ -18,6 +20,7 @@ import { formatBytes, sourceLabel } from "../utils/format.js";
 
 interface Props {
   open: boolean;
+  initialMode?: DeleteMode;
   allSessions: SessionSummary[];
   selectedKeys: Set<string>;
   opencodeRunningProcesses: RunningProcessInfo[];
@@ -38,6 +41,7 @@ interface Props {
 
 export function DeleteModal({
   open,
+  initialMode = "delete",
   allSessions,
   selectedKeys,
   opencodeRunningProcesses,
@@ -91,10 +95,12 @@ export function DeleteModal({
     let claudeToolResultFiles = 0;
     let codexMediaBytes = 0;
     const activeClaudeSessions: SessionSummary[] = [];
+    const expandedSessions: SessionSummary[] = [];
 
     for (const k of expanded) {
       const s = byKey.get(k);
       if (!s) continue;
+      expandedSessions.push(s);
       const excludedMedia =
         s.agent === "codex" && !cleanVisualizations
           ? s.bytes.visualizations ?? 0
@@ -123,6 +129,10 @@ export function DeleteModal({
     const canPruneBloatOnly =
       hasClaude && !hasOpencode && !hasCodex && claudeBloatBytes > 0;
 
+    const affectedProjects = groupSessionsByProject(expandedSessions).sort(
+      (a, b) => b.totalBytes - a.totalBytes
+    );
+
     return {
       totalCount: expanded.size,
       extraChildCount,
@@ -140,6 +150,7 @@ export function DeleteModal({
       claudeSubagentFiles,
       claudeToolResultFiles,
       activeClaudeSessions,
+      affectedProjects,
     };
   }, [allSessions, selectedKeys, includeChildren, mode, cleanVisualizations]);
 
@@ -147,8 +158,15 @@ export function DeleteModal({
     if (!open) {
       setMode("delete");
       setForceWhileRunning(false);
+    } else {
+      setMode(
+        initialMode === "prune_bloat" && plan.canPruneBloatOnly
+          ? "prune_bloat"
+          : "delete"
+      );
+      setForceWhileRunning(false);
     }
-  }, [open]);
+  }, [open, initialMode, plan.canPruneBloatOnly]);
 
   useEffect(() => {
     if (!plan.canPruneBloatOnly && mode === "prune_bloat") {
@@ -225,6 +243,32 @@ export function DeleteModal({
         </div>
 
         <div className="space-y-4 px-5 py-4 text-[13px]">
+          {plan.affectedProjects.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-zinc-200/90 bg-zinc-50/80 px-3 py-2 text-xs dark:border-zinc-800 dark:bg-zinc-950/60">
+              <span className="inline-flex items-center gap-1 font-medium text-zinc-600 dark:text-zinc-400">
+                <Folder className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                {plan.affectedProjects.length === 1
+                  ? "Project:"
+                  : `${plan.affectedProjects.length} projects:`}
+              </span>
+              {plan.affectedProjects.slice(0, 4).map((p) => (
+                <span
+                  key={p.key}
+                  title={p.path ?? p.label}
+                  className="rounded-md border border-zinc-200 bg-white px-2 py-0.5 font-mono text-[11px] text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                >
+                  {p.label}{" "}
+                  <span className="text-zinc-400">({p.sessionCount})</span>
+                </span>
+              ))}
+              {plan.affectedProjects.length > 4 && (
+                <span className="font-mono text-[11px] text-zinc-500">
+                  +{plan.affectedProjects.length - 4} more
+                </span>
+              )}
+            </div>
+          )}
+
           {/* Claude Code Cleanup Mode Switcher */}
           {plan.canPruneBloatOnly && (
             <div className="grid grid-cols-2 gap-2">
