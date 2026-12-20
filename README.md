@@ -9,6 +9,8 @@
 
 Inspect, filter, and safely prune local coding-agent sessions across **OpenCode (1.x & 2.x)**, **Claude Code**, and **OpenAI Codex** in a single local Web UI and CLI. Built with zero native SQLite dependencies (`node:sqlite` on Node.js 22.5+ or `bun:sqlite` on Bun).
 
+![TrajPrune demo showing All Agents overview, split-pane session peek, Clean by Project view, cleanup confirmation modal, and light theme](https://raw.githubusercontent.com/rshu/TrajPrune/main/docs/assets/demo.gif)
+
 ## Install
 
 ### PyPI (`uvx` / `pip` / `pipx`)
