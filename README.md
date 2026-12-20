@@ -3,7 +3,7 @@
 [![CI](https://github.com/rshu/TrajPrune/actions/workflows/ci.yml/badge.svg)](https://github.com/rshu/TrajPrune/actions/workflows/ci.yml)
 [![GitHub Release](https://img.shields.io/github/v/release/rshu/TrajPrune?color=0d9488&logo=github)](https://github.com/rshu/TrajPrune/releases)
 [![PyPI](https://img.shields.io/pypi/v/trajprune?color=2563eb&logo=pypi&logoColor=white)](https://pypi.org/project/trajprune/)
-[![Downloads](https://static.pepy.tech/personalized-badge/trajprune?period=total&units=international_system&left_color=gray&right_color=magenta&left_text=downloads)](https://pepy.tech/projects/trajprune)
+[![Downloads](https://img.shields.io/pepy/dt/trajprune?color=d946ef)](https://pepy.tech/projects/trajprune)
 [![Homebrew](https://img.shields.io/badge/Homebrew-rshu%2Ftrajprune-f59e0b?logo=homebrew&logoColor=white)](https://github.com/rshu/homebrew-trajprune)
 [![License: MIT](https://img.shields.io/badge/License-MIT-64748b)](https://github.com/rshu/TrajPrune/blob/main/LICENSE)
 
