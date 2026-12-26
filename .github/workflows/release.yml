@@ -112,7 +112,10 @@ jobs:
                           assert data["agents"]["opencode"]["sessionCount"] == 12
                           assert data["agents"]["claude-code"]["sessionCount"] == 3
                           assert data["agents"]["codex"]["sessionCount"] == 5
-                          print("PyPI wheel smoke check passed:", data["agents"]["codex"]["sessionCount"], "codex demo sessions")
+                          assert data["agents"]["deepseek-harness"]["sessionCount"] == 3
+                          assert data["agents"]["cursor"]["sessionCount"] == 6
+                          assert data["agents"]["antigravity"]["sessionCount"] == 3
+                          print("PyPI wheel 6-agent smoke check passed:", len(data["sessions"]), "demo sessions")
                           break
                   except Exception:
                       time.sleep(0.25)

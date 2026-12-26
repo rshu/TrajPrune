@@ -1,6 +1,6 @@
 {
   "name": "trajprune",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Local Web UI and CLI to inspect, filter, and safely prune AI coding agent sessions (OpenCode, Claude Code, Codex, DeepSeek Harness, Cursor / Grok Build, and Antigravity).",
   "type": "module",
   "license": "MIT",

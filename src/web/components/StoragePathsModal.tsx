@@ -144,6 +144,7 @@ export function StoragePathsModal({
               ] as const
             ).map((item) => {
               const meta = AGENT_META[item.agent];
+              const Icon = meta.icon;
               const available = scan?.agents[item.agent]?.available;
               return (
                 <label
@@ -153,10 +154,14 @@ export function StoragePathsModal({
                   <span className="mb-1.5 flex items-center justify-between text-xs font-medium text-zinc-800 dark:text-zinc-200">
                     <span className="inline-flex items-center gap-1.5">
                       <span
-                        className={`h-2 w-2 rounded-full ${
-                          available ? meta.dotClass : "bg-zinc-400"
+                        className={`flex h-5 w-5 items-center justify-center rounded-md ${
+                          available
+                            ? meta.iconBadgeClass
+                            : "bg-zinc-200/80 text-zinc-400 dark:bg-zinc-800 dark:text-zinc-500"
                         }`}
-                      />
+                      >
+                        <Icon className="h-3 w-3" />
+                      </span>
                       {item.label}
                     </span>
                     <span className="font-mono text-[10px] text-zinc-500">
@@ -179,13 +184,20 @@ export function StoragePathsModal({
           <div className="space-y-2.5 rounded-xl border border-zinc-200/90 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/50">
             <div className="flex items-center justify-between text-xs font-semibold text-zinc-800 dark:text-zinc-200">
               <span className="inline-flex items-center gap-1.5">
-                <span
-                  className={`h-2 w-2 rounded-full ${
-                    scan?.agents.cursor.available
-                      ? AGENT_META.cursor.dotClass
-                      : "bg-zinc-400"
-                  }`}
-                />
+                {(() => {
+                  const CursorIcon = AGENT_META.cursor.icon;
+                  return (
+                    <span
+                      className={`flex h-5 w-5 items-center justify-center rounded-md ${
+                        scan?.agents.cursor.available
+                          ? AGENT_META.cursor.iconBadgeClass
+                          : "bg-zinc-200/80 text-zinc-400 dark:bg-zinc-800 dark:text-zinc-500"
+                      }`}
+                    >
+                      <CursorIcon className="h-3 w-3" />
+                    </span>
+                  );
+                })()}
                 Cursor / Grok Build (3 Backends)
               </span>
               <span className="font-mono text-[10px] font-normal text-zinc-500">

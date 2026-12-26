@@ -1,20 +1,20 @@
-import {
-  AppWindow,
-  Brain,
-  Cpu,
-  Layers,
-  Orbit,
-  Terminal,
-  type LucideIcon,
-} from "lucide-react";
 import type { AgentId, ScanResponse } from "../../shared/types.js";
+import {
+  AntigravityLogo,
+  ClaudeLogo,
+  CodexLogo,
+  CursorLogo,
+  DeepSeekLogo,
+  OpenCodeLogo,
+  type AgentIconComponent,
+} from "../components/AgentIcons.js";
 
 export interface AgentMeta {
   id: AgentId;
   label: string;
   shortLabel: string;
   pathHint: string;
-  icon: LucideIcon;
+  icon: AgentIconComponent;
   dotClass: string;
   barClass: string;
   iconBadgeClass: string;
@@ -38,7 +38,7 @@ export const AGENT_META: Record<AgentId, AgentMeta> = {
     label: "OpenCode",
     shortLabel: "OpenCode",
     pathHint: "1.x & 2.x",
-    icon: Layers,
+    icon: OpenCodeLogo,
     dotClass: "bg-emerald-500",
     barClass: "bg-emerald-500/85 dark:bg-emerald-400/80",
     iconBadgeClass:
@@ -54,7 +54,7 @@ export const AGENT_META: Record<AgentId, AgentMeta> = {
     label: "Claude Code",
     shortLabel: "Claude",
     pathHint: "~/.claude",
-    icon: Terminal,
+    icon: ClaudeLogo,
     dotClass: "bg-orange-500",
     barClass: "bg-orange-500/85 dark:bg-orange-400/85",
     iconBadgeClass:
@@ -70,7 +70,7 @@ export const AGENT_META: Record<AgentId, AgentMeta> = {
     label: "Codex",
     shortLabel: "Codex",
     pathHint: "~/.codex",
-    icon: Cpu,
+    icon: CodexLogo,
     dotClass: "bg-indigo-500",
     barClass: "bg-indigo-500/85 dark:bg-indigo-400/85",
     iconBadgeClass:
@@ -86,7 +86,7 @@ export const AGENT_META: Record<AgentId, AgentMeta> = {
     label: "DeepSeek Harness",
     shortLabel: "DeepSeek",
     pathHint: "~/.dsh",
-    icon: Brain,
+    icon: DeepSeekLogo,
     dotClass: "bg-sky-500",
     barClass: "bg-sky-500/85 dark:bg-sky-400/85",
     iconBadgeClass:
@@ -102,7 +102,7 @@ export const AGENT_META: Record<AgentId, AgentMeta> = {
     label: "Cursor / Grok",
     shortLabel: "Cursor",
     pathHint: "~/.grok & IDE",
-    icon: AppWindow,
+    icon: CursorLogo,
     dotClass: "bg-violet-500",
     barClass: "bg-violet-500/85 dark:bg-violet-400/85",
     iconBadgeClass:
@@ -118,7 +118,7 @@ export const AGENT_META: Record<AgentId, AgentMeta> = {
     label: "Antigravity",
     shortLabel: "Antigravity",
     pathHint: "~/.gemini/antigravity",
-    icon: Orbit,
+    icon: AntigravityLogo,
     dotClass: "bg-teal-500",
     barClass: "bg-teal-500/85 dark:bg-teal-400/85",
     iconBadgeClass:

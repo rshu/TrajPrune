@@ -9,7 +9,7 @@
 
 Inspect, filter, and safely prune local coding-agent sessions across **OpenCode (1.x & 2.x)**, **Claude Code**, **OpenAI Codex**, **DeepSeek Harness**, **Cursor / Grok Build**, and **Antigravity** in a single local Web UI and CLI. Built with zero native SQLite dependencies (`node:sqlite` on Node.js 22.5+ or `bun:sqlite` on Bun).
 
-![TrajPrune demo showing All Agents overview, split-pane session peek, Clean by Project view, cleanup confirmation modal, and light theme](https://raw.githubusercontent.com/rshu/TrajPrune/main/docs/assets/demo.gif)
+![TrajPrune demo showing 6-agent collapsible sidebar, unified footprint overview, split-pane session peek, Clean by Project view, maintenance modal, and light theme](https://raw.githubusercontent.com/rshu/TrajPrune/main/docs/assets/demo.gif)
 
 ## Install
 
@@ -77,12 +77,12 @@ Run `trajprune --help` for all CLI flags.
 
 | Agent | Default Path | What TrajPrune Manages | Always Protected |
 | :--- | :--- | :--- | :--- |
-| **OpenCode** (1.x & 2.x) | `~/.local/share/opencode` | Legacy JSON `storage/`, `opencode.db` (v1 & v2 tables + `event` log), orphan events, logs, `VACUUM` | Global & project event aggregates |
-| **Claude Code** | `$CLAUDE_CONFIG_DIR` or `~/.claude` | Full session cleanup or non-destructive bloat pruning (`subagents/`, `tool-results/`), orphan envs/history, caches | `memory/`, PID-locked active sessions |
-| **Codex** (CLI & Desktop) | `$CODEX_HOME` or `~/.codex` | Versioned SQLite DBs, `.jsonl`/`.jsonl.zst` rollouts (including rotated segments), visualizations/images, subagent & Guardian filters, `VACUUM` | `memories/`, `memories_*.sqlite`, `worktrees/` |
-| **DeepSeek Harness** | `$DSH_HOME` or `~/.dsh` | Zstd/plain `.jsonl` transcripts (`v0`–`v4`), subagent hierarchy, projection caches, superseded generations, empty workspaces | `.credentials.yaml`, `skills/`, `plugins/`, `profiles/`, `dsh-runtimes/` |
-| **Cursor / Grok Build** | `~/.grok`, `~/Library/Application Support/Cursor`, `~/.cursor` | Grok Build daemon SQLite sessions, Cursor IDE `state.vscdb` composers & empty drafts, Cursor CLI `store.db`, migrated duplicate detection, shared transcripts & `VACUUM` | `settings.json`, `extensions/`, `skills-cursor/`, `byok.json`, `empty-state-draft` |
-| **Antigravity** | `$ANTIGRAVITY_HOME` or `~/.gemini/antigravity` | Per-conversation SQLite/PB trajectories (`conversations/`), `brain/` transcripts & step-log caches, `conversation_summaries.db` (FTS5 + parent links), `annotations/`, `presence/`, `VACUUM` | `builtin/`, `bin/`, `mcp/`, `plugin_data/`, `installation_id`, live running chats |
+| <img src="https://raw.githubusercontent.com/rshu/TrajPrune/main/docs/assets/logos/opencode.svg" width="16" height="16" align="absmiddle" alt="" /> **OpenCode** (1.x & 2.x) | `~/.local/share/opencode` | Legacy JSON `storage/`, `opencode.db` (v1 & v2 tables + `event` log), orphan events, logs, `VACUUM` | Global & project event aggregates |
+| <img src="https://raw.githubusercontent.com/rshu/TrajPrune/main/docs/assets/logos/claude.svg" width="16" height="16" align="absmiddle" alt="" /> **Claude Code** | `$CLAUDE_CONFIG_DIR` or `~/.claude` | Full session cleanup or non-destructive bloat pruning (`subagents/`, `tool-results/`), orphan envs/history, caches | `memory/`, PID-locked active sessions |
+| <img src="https://raw.githubusercontent.com/rshu/TrajPrune/main/docs/assets/logos/codex.svg" width="16" height="16" align="absmiddle" alt="" /> **Codex** (CLI & Desktop) | `$CODEX_HOME` or `~/.codex` | Versioned SQLite DBs, `.jsonl`/`.jsonl.zst` rollouts (including rotated segments), visualizations/images, subagent & Guardian filters, `VACUUM` | `memories/`, `memories_*.sqlite`, `worktrees/` |
+| <img src="https://raw.githubusercontent.com/rshu/TrajPrune/main/docs/assets/logos/deepseek.svg" width="16" height="16" align="absmiddle" alt="" /> **DeepSeek Harness** | `$DSH_HOME` or `~/.dsh` | Zstd/plain `.jsonl` transcripts (`v0`–`v4`), subagent hierarchy, projection caches, superseded generations, empty workspaces | `.credentials.yaml`, `skills/`, `plugins/`, `profiles/`, `dsh-runtimes/` |
+| <img src="https://raw.githubusercontent.com/rshu/TrajPrune/main/docs/assets/logos/cursor.svg" width="16" height="16" align="absmiddle" alt="" /> **Cursor / Grok Build** | `~/.grok`, `~/Library/Application Support/Cursor`, `~/.cursor` | Grok Build daemon SQLite sessions, Cursor IDE `state.vscdb` composers & empty drafts, Cursor CLI `store.db`, migrated duplicate detection, shared transcripts & `VACUUM` | `settings.json`, `extensions/`, `skills-cursor/`, `byok.json`, `empty-state-draft` |
+| <img src="https://raw.githubusercontent.com/rshu/TrajPrune/main/docs/assets/logos/antigravity.svg" width="16" height="16" align="absmiddle" alt="" /> **Antigravity** | `$ANTIGRAVITY_HOME` or `~/.gemini/antigravity` | Per-conversation SQLite/PB trajectories (`conversations/`), `brain/` transcripts & step-log caches, `conversation_summaries.db` (FTS5 + parent links), `annotations/`, `presence/`, `VACUUM` | `builtin/`, `bin/`, `mcp/`, `plugin_data/`, `installation_id`, live running chats |
 
 See [docs/storage.md](https://github.com/rshu/TrajPrune/blob/main/docs/storage.md) for detailed storage schemas, tables, and maintenance actions.
 

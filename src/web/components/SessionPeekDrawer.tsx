@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import type { PeekPart, SessionDetail } from "../../shared/types.js";
 import { getExportUrl } from "../api.js";
+import { AGENT_META } from "../utils/agents.js";
 import {
   formatBytes,
   formatDateTime,
@@ -242,13 +243,19 @@ export function SessionPeekDrawer({
           {s ? (
             <>
               <div className="flex flex-wrap items-center gap-2">
-                <span
-                  className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${sourceBadgeClasses(
-                    s.source
-                  )}`}
-                >
-                  {sourceLabel(s.source)}
-                </span>
+                {(() => {
+                  const AgentIcon = AGENT_META[s.agent].icon;
+                  return (
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${sourceBadgeClasses(
+                        s.source
+                      )}`}
+                    >
+                      <AgentIcon className="h-3 w-3 shrink-0" />
+                      {sourceLabel(s.source)}
+                    </span>
+                  );
+                })()}
                 {s.isActive && (
                   <span className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300">
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />

@@ -1,23 +1,26 @@
 import {
-  AppWindow,
   ArrowUpRight,
   Bot,
-  Brain,
   Copy,
-  Cpu,
   Database,
   FileText,
   FolderArchive,
   HardDrive,
   History,
-  Layers,
-  Orbit,
   Shield,
   ShieldCheck,
   Sparkles,
   Terminal,
   Wrench,
 } from "lucide-react";
+import {
+  AntigravityLogo,
+  ClaudeLogo,
+  CodexLogo,
+  CursorLogo,
+  DeepSeekLogo,
+  OpenCodeLogo,
+} from "./AgentIcons.js";
 import type {
   AgentId,
   AgentSummaryInfo,
@@ -240,6 +243,7 @@ export function StorageOverviewCards({
                 (id) => agents[id]?.available || diskByAgent[id] > 0
               ).map((id) => {
                 const meta = AGENT_META[id];
+                const Icon = meta.icon;
                 const bytes = diskByAgent[id];
                 const pct =
                   combinedDisk > 0
@@ -257,7 +261,11 @@ export function StorageOverviewCards({
                     )})`}
                     className="inline-flex items-center gap-1.5 rounded-md border border-zinc-200/90 bg-zinc-50/90 px-2 py-0.5 text-[11px] font-medium text-zinc-700 transition hover:border-zinc-300 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950/70 dark:text-zinc-300 dark:hover:border-zinc-700 dark:hover:bg-zinc-800"
                   >
-                    <span className={`h-2 w-2 rounded-full ${meta.dotClass}`} />
+                    <span
+                      className={`inline-flex h-4 w-4 items-center justify-center rounded ${meta.iconBadgeClass}`}
+                    >
+                      <Icon className="h-2.5 w-2.5" />
+                    </span>
                     <span>{meta.shortLabel}</span>
                     <span className="font-mono text-[10.5px] tabular-nums text-zinc-500 dark:text-zinc-400">
                       {formatBytes(bytes)}
@@ -452,7 +460,7 @@ export function StorageOverviewCards({
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-2 text-[13px] font-semibold text-zinc-800 dark:text-zinc-100">
               <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-teal-100 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
-                <Orbit className="h-3.5 w-3.5" strokeWidth={2} />
+                <AntigravityLogo className="h-3.5 w-3.5" />
               </span>
               Trajectories
             </span>
@@ -665,7 +673,7 @@ export function StorageOverviewCards({
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-2 text-[13px] font-semibold text-zinc-800 dark:text-zinc-100">
               <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300">
-                <Brain className="h-3.5 w-3.5" strokeWidth={2} />
+                <DeepSeekLogo className="h-3.5 w-3.5" />
               </span>
               Zstd Sessions
             </span>
@@ -867,7 +875,7 @@ export function StorageOverviewCards({
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-2 text-[13px] font-semibold text-zinc-800 dark:text-zinc-100">
               <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300">
-                <AppWindow className="h-3.5 w-3.5" strokeWidth={2} />
+                <CursorLogo className="h-3.5 w-3.5" />
               </span>
               Grok Build
             </span>
@@ -1106,8 +1114,8 @@ export function StorageOverviewCards({
         >
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-2 text-[13px] font-semibold text-zinc-800 dark:text-zinc-100">
-              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300">
-                <FileText className="h-3.5 w-3.5" strokeWidth={2} />
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+                <CodexLogo className="h-3.5 w-3.5" />
               </span>
               Rollouts &amp; Archives
             </span>
@@ -1329,8 +1337,8 @@ export function StorageOverviewCards({
         <div className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/70 dark:shadow-none">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-2 text-[13px] font-semibold text-zinc-800 dark:text-zinc-100">
-              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300">
-                <FileText className="h-3.5 w-3.5" strokeWidth={2} />
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-orange-100 text-orange-700 dark:bg-orange-500/15 dark:text-orange-300">
+                <ClaudeLogo className="h-3.5 w-3.5" />
               </span>
               Main Transcripts
             </span>
@@ -1618,7 +1626,7 @@ export function StorageOverviewCards({
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-2 text-[13px] font-semibold text-zinc-800 dark:text-zinc-100">
             <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
-              <Layers className="h-3.5 w-3.5" strokeWidth={2} />
+              <OpenCodeLogo className="h-3.5 w-3.5" />
             </span>
             2.x SQLite v2
           </span>

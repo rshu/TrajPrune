@@ -22,6 +22,7 @@ import {
   type AnchorMode,
 } from "../../shared/selection.js";
 import type { SessionSummary, SortField } from "../../shared/types.js";
+import { AGENT_META } from "../utils/agents.js";
 import {
   formatBytes,
   formatDateTime,
@@ -596,18 +597,22 @@ export function SessionTable({
                     </td>
 
                     <td className="px-3 py-3 align-top">
-                      <span
-                        className={`inline-flex rounded-md border px-2 py-0.5 text-[11px] font-semibold ${sourceBadgeClasses(
-                          s.source
-                        )}`}
-                      >
-                        {sourceLabel(s.source)}
-                      </span>
+                      {(() => {
+                        const AgentIcon = AGENT_META[s.agent].icon;
+                        return (
+                          <span
+                            className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${sourceBadgeClasses(
+                              s.source
+                            )}`}
+                          >
+                            <AgentIcon className="h-3 w-3 shrink-0" />
+                            {sourceLabel(s.source)}
+                          </span>
+                        );
+                      })()}
                       {s.version && (
                         <div className="mt-1 font-mono text-[11px] tabular-nums text-zinc-500">
-                          {s.version.startsWith("v")
-                            ? s.version
-                            : `v${s.version}`}
+                          {/^\d/.test(s.version) ? `v${s.version}` : s.version}
                         </div>
                       )}
                     </td>

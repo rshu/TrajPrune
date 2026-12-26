@@ -602,16 +602,20 @@ export function ProjectsTable({
 
                     <td className="px-3 py-3 align-middle">
                       <div className="flex flex-wrap items-center gap-1">
-                        {p.agents.map((a) => (
-                          <span
-                            key={a}
-                            className={`rounded-md border px-1.5 py-0.5 text-[11px] font-medium ${agentPillClass(
-                              a
-                            )}`}
-                          >
-                            {agentShortLabel(a)}
-                          </span>
-                        ))}
+                        {p.agents.map((a) => {
+                          const AgentIcon = AGENT_META[a].icon;
+                          return (
+                            <span
+                              key={a}
+                              className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium ${agentPillClass(
+                                a
+                              )}`}
+                            >
+                              <AgentIcon className="h-2.5 w-2.5 shrink-0" />
+                              {agentShortLabel(a)}
+                            </span>
+                          );
+                        })}
                       </div>
                     </td>
 
