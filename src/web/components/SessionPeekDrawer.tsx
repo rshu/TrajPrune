@@ -37,6 +37,11 @@ interface Props {
   dataDir: string;
   claudeDir: string;
   codexDir: string;
+  dshDir: string;
+  cursorDir: string;
+  cursorAppDir: string;
+  grokDir: string;
+  antigravityDir: string;
   selected: boolean;
   onToggleSelect: () => void;
   onPeekKey: (key: string) => void;
@@ -159,6 +164,11 @@ export function SessionPeekDrawer({
   dataDir,
   claudeDir,
   codexDir,
+  dshDir,
+  cursorDir,
+  cursorAppDir,
+  grokDir,
+  antigravityDir,
   selected,
   onToggleSelect,
   onPeekKey,
@@ -177,7 +187,13 @@ export function SessionPeekDrawer({
     if (bodyRef.current) {
       bodyRef.current.scrollTop = 0;
     }
-    if (detail?.summary.agent === "claude-code" && tab === "diffs") {
+    if (
+      (detail?.summary.agent === "claude-code" ||
+        detail?.summary.agent === "deepseek-harness" ||
+        detail?.summary.agent === "cursor" ||
+        detail?.summary.agent === "antigravity") &&
+      tab === "diffs"
+    ) {
       setTab("transcript");
     }
   }, [detail?.summary.key]);
@@ -288,6 +304,11 @@ export function SessionPeekDrawer({
                   opencodeDir: dataDir,
                   claudeDir,
                   codexDir,
+                  dshDir,
+                  cursorDir,
+                  cursorAppDir,
+                  grokDir,
+                  antigravityDir,
                 })}
                 download
                 title="Export full session JSON before deleting"
@@ -447,6 +468,25 @@ export function SessionPeekDrawer({
                         cls: "bg-indigo-500 dark:bg-indigo-400",
                       },
                     ]
+                  : s.agent === "antigravity"
+                  ? [
+                      {
+                        val: s.bytes.session,
+                        cls: "bg-teal-500 dark:bg-teal-400",
+                      },
+                      {
+                        val: s.bytes.messages,
+                        cls: "bg-sky-500 dark:bg-sky-400",
+                      },
+                      {
+                        val: s.bytes.parts,
+                        cls: "bg-emerald-500 dark:bg-emerald-400",
+                      },
+                      {
+                        val: s.bytes.toolResults ?? 0,
+                        cls: "bg-amber-500 dark:bg-amber-400",
+                      },
+                    ]
                   : [
                       {
                         val: s.bytes.messages,
@@ -524,6 +564,63 @@ export function SessionPeekDrawer({
                       </span>
                     )}
                   </>
+                ) : s.agent === "deepseek-harness" ? (
+                  <>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-2 w-2 rounded-full bg-sky-500 dark:bg-sky-400" />
+                      Active transcript {formatBytes(s.bytes.messages)}
+                    </span>
+                    {s.bytes.events > 0 && (
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-amber-500 dark:bg-amber-400" />
+                        Old generations {formatBytes(s.bytes.events)}
+                      </span>
+                    )}
+                  </>
+                ) : s.agent === "cursor" ? (
+                  <>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-2 w-2 rounded-full bg-sky-500 dark:bg-sky-400" />
+                      Primary {formatBytes(s.bytes.messages)}
+                    </span>
+                    {s.bytes.parts > 0 && (
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-emerald-500 dark:bg-emerald-400" />
+                        Companions {formatBytes(s.bytes.parts)}
+                      </span>
+                    )}
+                    {s.bytes.diffs > 0 && (
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-violet-500 dark:bg-violet-400" />
+                        Checkpoints &amp; diffs {formatBytes(s.bytes.diffs)}
+                      </span>
+                    )}
+                  </>
+                ) : s.agent === "antigravity" ? (
+                  <>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-2 w-2 rounded-full bg-teal-500 dark:bg-teal-400" />
+                      Trajectory DB {formatBytes(s.bytes.session)}
+                    </span>
+                    {s.bytes.messages > 0 && (
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-sky-500 dark:bg-sky-400" />
+                        Transcripts {formatBytes(s.bytes.messages)}
+                      </span>
+                    )}
+                    {s.bytes.parts > 0 && (
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-emerald-500 dark:bg-emerald-400" />
+                        Artifacts &amp; scratch {formatBytes(s.bytes.parts)}
+                      </span>
+                    )}
+                    {(s.bytes.toolResults ?? 0) > 0 && (
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-amber-500 dark:bg-amber-400" />
+                        Step logs {formatBytes(s.bytes.toolResults!)}
+                      </span>
+                    )}
+                  </>
                 ) : (
                   <>
                     <span className="inline-flex items-center gap-1">
@@ -584,6 +681,38 @@ export function SessionPeekDrawer({
                     "Items",
                     detail.eventBreakdown.reduce((acc, e) => acc + e.count, 0),
                     Activity,
+                  ],
+                  ["raw", "Raw JSON", null, Code2],
+                ] as const)
+              : s.agent === "deepseek-harness"
+              ? ([
+                  [
+                    "transcript",
+                    "Transcript",
+                    detail.messages.length,
+                    MessageSquare,
+                  ],
+                  [
+                    "events",
+                    "Storage",
+                    detail.sampleEvents.length,
+                    HardDrive,
+                  ],
+                  ["raw", "Raw JSON", null, Code2],
+                ] as const)
+              : s.agent === "cursor" || s.agent === "antigravity"
+              ? ([
+                  [
+                    "transcript",
+                    "Transcript",
+                    detail.messages.length,
+                    MessageSquare,
+                  ],
+                  [
+                    "events",
+                    "Storage",
+                    detail.eventBreakdown.length + detail.sampleEvents.length,
+                    HardDrive,
                   ],
                   ["raw", "Raw JSON", null, Code2],
                 ] as const)
@@ -772,45 +901,58 @@ export function SessionPeekDrawer({
 
             {tab === "events" && (
               <div className="animate-occ-fade space-y-3 text-xs">
-                {detail.eventBreakdown.length === 0 ? (
+                {detail.eventBreakdown.length === 0 &&
+                detail.sampleEvents.length === 0 ? (
                   <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-6 text-center text-[13px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950/40">
-                    No append-only 2.x event rows associated with this session.
+                    No storage breakdown or event rows associated with this
+                    session.
                   </div>
                 ) : (
                   <>
-                    <div className="rounded-xl border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950/60">
-                      <div className="border-b border-zinc-200 px-3.5 py-2.5 text-[13px] font-medium text-zinc-800 dark:border-zinc-800 dark:text-zinc-200">
-                        {s.agent === "claude-code"
-                          ? "Companion storage breakdown"
-                          : s.agent === "codex"
-                          ? "Codex thread item breakdown"
-                          : "Event log breakdown by type"}
-                      </div>
-                      <div className="divide-y divide-zinc-200/80 dark:divide-zinc-800/70">
-                        {detail.eventBreakdown.map((ev) => (
-                          <div
-                            key={ev.type}
-                            className="flex items-center justify-between px-3.5 py-2 font-mono text-xs tabular-nums"
-                          >
-                            <span className="text-zinc-800 dark:text-zinc-200">
-                              {ev.type}
-                            </span>
-                            <span className="text-zinc-500 dark:text-zinc-400">
-                              {ev.count.toLocaleString()}{" "}
-                              {s.agent === "claude-code"
-                                ? "files"
-                                : s.agent === "codex"
-                                ? "items"
-                                : "rows"}{" "}
-                              ·{" "}
-                              <span className="font-medium text-amber-700 dark:text-amber-300">
-                                {formatBytes(ev.bytes)}
+                    {detail.eventBreakdown.length > 0 && (
+                      <div className="rounded-xl border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950/60">
+                        <div className="border-b border-zinc-200 px-3.5 py-2.5 text-[13px] font-medium text-zinc-800 dark:border-zinc-800 dark:text-zinc-200">
+                          {s.agent === "claude-code"
+                            ? "Companion storage breakdown"
+                            : s.agent === "codex"
+                            ? "Codex thread item breakdown"
+                            : s.agent === "deepseek-harness"
+                            ? "DeepSeek event breakdown"
+                            : s.agent === "cursor"
+                            ? "Cursor message & tool breakdown"
+                            : s.agent === "antigravity"
+                            ? "Antigravity step type breakdown"
+                            : "Event log breakdown by type"}
+                        </div>
+                        <div className="divide-y divide-zinc-200/80 dark:divide-zinc-800/70">
+                          {detail.eventBreakdown.map((ev) => (
+                            <div
+                              key={ev.type}
+                              className="flex items-center justify-between px-3.5 py-2 font-mono text-xs tabular-nums"
+                            >
+                              <span className="text-zinc-800 dark:text-zinc-200">
+                                {ev.type}
                               </span>
-                            </span>
-                          </div>
-                        ))}
+                              <span className="text-zinc-500 dark:text-zinc-400">
+                                {ev.count.toLocaleString()}{" "}
+                                {s.agent === "claude-code"
+                                  ? "files"
+                                  : s.agent === "codex" ||
+                                    s.agent === "deepseek-harness" ||
+                                    s.agent === "cursor" ||
+                                    s.agent === "antigravity"
+                                  ? "items"
+                                  : "rows"}{" "}
+                                ·{" "}
+                                <span className="font-medium text-amber-700 dark:text-amber-300">
+                                  {formatBytes(ev.bytes)}
+                                </span>
+                              </span>
+                            </div>
+                          ))}
+                        </div>
                       </div>
-                    </div>
+                    )}
 
                     {detail.sampleEvents.length > 0 && (
                       <div className="space-y-2">
@@ -819,6 +961,12 @@ export function SessionPeekDrawer({
                             ? `Largest ${detail.sampleEvents.length} subagent transcripts`
                             : s.agent === "codex"
                             ? "Rollout & media artifacts"
+                            : s.agent === "deepseek-harness"
+                            ? "Session generations on disk"
+                            : s.agent === "cursor"
+                            ? "Companion transcripts & AgentStores"
+                            : s.agent === "antigravity"
+                            ? "Trajectory DB & brain/ artifacts"
                             : `Latest ${detail.sampleEvents.length} events (preview)`}
                         </div>
                         {detail.sampleEvents.map((ev, i) => (

@@ -70,6 +70,12 @@ export function agentLabel(agent: AgentId): string {
       return "Claude Code";
     case "codex":
       return "Codex";
+    case "deepseek-harness":
+      return "DeepSeek Harness";
+    case "cursor":
+      return "Cursor / Grok";
+    case "antigravity":
+      return "Antigravity";
   }
 }
 
@@ -87,6 +93,16 @@ export function sourceLabel(source: StorageSource): string {
       return "Codex";
     case "codex-jsonl":
       return "Codex JSONL";
+    case "dsh-jsonl":
+      return "DSH Zstd";
+    case "cursor-grok":
+      return "Grok Build";
+    case "cursor-vscdb":
+      return "Cursor IDE";
+    case "cursor-cli":
+      return "Cursor CLI";
+    case "antigravity-db":
+      return "Antigravity";
   }
 }
 
@@ -104,6 +120,16 @@ export function sourceBadgeClasses(source: StorageSource): string {
       return "bg-indigo-50 text-indigo-800 border-indigo-300 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/35";
     case "codex-jsonl":
       return "bg-cyan-50 text-cyan-800 border-cyan-300 dark:bg-cyan-500/15 dark:text-cyan-300 dark:border-cyan-500/35";
+    case "dsh-jsonl":
+      return "bg-sky-50 text-sky-800 border-sky-300 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/35";
+    case "cursor-grok":
+      return "bg-violet-50 text-violet-800 border-violet-300 dark:bg-violet-500/15 dark:text-violet-300 dark:border-violet-500/35";
+    case "cursor-vscdb":
+      return "bg-purple-50 text-purple-800 border-purple-300 dark:bg-purple-500/15 dark:text-purple-300 dark:border-purple-500/35";
+    case "cursor-cli":
+      return "bg-fuchsia-50 text-fuchsia-800 border-fuchsia-300 dark:bg-fuchsia-500/15 dark:text-fuchsia-300 dark:border-fuchsia-500/35";
+    case "antigravity-db":
+      return "bg-teal-50 text-teal-800 border-teal-300 dark:bg-teal-500/15 dark:text-teal-300 dark:border-teal-500/35";
   }
 }
 

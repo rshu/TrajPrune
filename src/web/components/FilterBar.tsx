@@ -14,6 +14,7 @@ import type {
   AgentId,
   DateFilterMode,
   FilterParams,
+  SourceStats,
   StorageSource,
 } from "../../shared/types.js";
 import {
@@ -27,6 +28,7 @@ interface Props {
   activeAgent: "all" | AgentId;
   filter: FilterParams;
   projects: ProjectSummary[];
+  sourcesStats?: Record<StorageSource, SourceStats>;
   migratedLegacyCount: number;
   codexGuardianCount: number;
   hasCodexJsonl: boolean;
@@ -36,6 +38,11 @@ interface Props {
 
 const OPENCODE_SOURCES: StorageSource[] = ["json-v1", "sqlite-v1", "sqlite-v2"];
 const CODEX_SOURCES: StorageSource[] = ["codex-sqlite", "codex-jsonl"];
+const CURSOR_SOURCES: StorageSource[] = [
+  "cursor-grok",
+  "cursor-vscdb",
+  "cursor-cli",
+];
 const WITHIN_PRESETS = [1, 3, 7, 14, 30, 90];
 const OLDER_PRESETS = [7, 14, 30, 60, 90, 180];
 
@@ -43,6 +50,7 @@ export function FilterBar({
   activeAgent,
   filter,
   projects,
+  sourcesStats,
   migratedLegacyCount,
   codexGuardianCount,
   hasCodexJsonl,
@@ -420,55 +428,110 @@ export function FilterBar({
           )}
         </div>
 
-        {/* Source multi-select pills */}
-        {(() => {
-          const visibleSources: StorageSource[] =
-            activeAgent === "opencode"
-              ? OPENCODE_SOURCES
-              : activeAgent === "codex"
-              ? hasCodexJsonl
-                ? CODEX_SOURCES
-                : []
-              : activeAgent === "claude-code"
-              ? []
-              : hasCodexJsonl
-              ? [...OPENCODE_SOURCES, "claude-jsonl", ...CODEX_SOURCES]
-              : [...OPENCODE_SOURCES, "claude-jsonl", "codex-sqlite"];
-          if (visibleSources.length === 0) return null;
-          return (
-            <div className="flex flex-wrap items-center gap-1">
-              {visibleSources.map((src) => {
-                const active = selectedSources.includes(src);
-                const activeStyle =
-                  src === "json-v1"
-                    ? "border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-500/60 dark:bg-amber-500/15 dark:text-amber-200"
-                    : src === "sqlite-v1"
-                    ? "border-sky-400 bg-sky-50 text-sky-800 dark:border-sky-500/60 dark:bg-sky-500/15 dark:text-sky-200"
-                    : src === "claude-jsonl"
-                    ? "border-orange-400 bg-orange-50 text-orange-800 dark:border-orange-500/60 dark:bg-orange-500/15 dark:text-orange-200"
-                    : src === "codex-sqlite"
-                    ? "border-indigo-400 bg-indigo-50 text-indigo-800 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-200"
-                    : src === "codex-jsonl"
-                    ? "border-cyan-400 bg-cyan-50 text-cyan-800 dark:border-cyan-500/60 dark:bg-cyan-500/15 dark:text-cyan-200"
-                    : "border-emerald-400 bg-emerald-50 text-emerald-800 dark:border-emerald-500/60 dark:bg-emerald-500/15 dark:text-emerald-200";
+        {/* Contextual Source / Format Filter:
+            - "all": compact grouped dropdown (scales cleanly to 10+ formats)
+            - multi-backend agents (OpenCode / Cursor / Codex): quick inline toggle pills
+            - single-backend agents (Claude / DeepSeek / Antigravity): omitted */}
+        {activeAgent === "all" ? (
+          <div className="relative inline-flex items-center">
+            <select
+              aria-label="Filter by storage format"
+              value={selectedSources.length === 1 ? selectedSources[0] : ""}
+              onChange={(e) =>
+                update({
+                  sources: e.target.value
+                    ? [e.target.value as StorageSource]
+                    : [],
+                })
+              }
+              className={selectClass}
+            >
+              <option value="" className={optionClass}>
+                All formats
+              </option>
+              {(
+                [
+                  ["OpenCode", OPENCODE_SOURCES],
+                  ["Claude Code", ["claude-jsonl"]],
+                  ["Codex", hasCodexJsonl ? CODEX_SOURCES : ["codex-sqlite"]],
+                  ["DeepSeek Harness", ["dsh-jsonl"]],
+                  ["Cursor / Grok", CURSOR_SOURCES],
+                  ["Antigravity", ["antigravity-db"]],
+                ] as Array<[string, StorageSource[]]>
+              ).map(([groupLabel, list]) => {
+                const activeList = sourcesStats
+                  ? list.filter((src) => (sourcesStats[src]?.sessionCount ?? 0) > 0)
+                  : list;
+                if (activeList.length === 0) return null;
                 return (
-                  <button
-                    key={src}
-                    type="button"
-                    onClick={() => toggleSource(src)}
-                    className={`h-8.5 rounded-lg border px-2.5 text-[13px] font-medium transition active:scale-[0.98] ${
-                      active
-                        ? activeStyle
-                        : "border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-zinc-300 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200"
-                    }`}
-                  >
-                    {sourceLabel(src)}
-                  </button>
+                  <optgroup key={groupLabel} label={groupLabel}>
+                    {activeList.map((src) => {
+                      const cnt = sourcesStats?.[src]?.sessionCount;
+                      return (
+                        <option key={src} value={src} className={optionClass}>
+                          {sourceLabel(src)}
+                          {cnt !== undefined ? ` (${cnt.toLocaleString()})` : ""}
+                        </option>
+                      );
+                    })}
+                  </optgroup>
                 );
               })}
-            </div>
-          );
-        })()}
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
+          </div>
+        ) : (
+          (() => {
+            const visibleSources: StorageSource[] =
+              activeAgent === "opencode"
+                ? OPENCODE_SOURCES
+                : activeAgent === "codex"
+                ? hasCodexJsonl
+                  ? CODEX_SOURCES
+                  : []
+                : activeAgent === "cursor"
+                ? CURSOR_SOURCES
+                : [];
+            if (visibleSources.length === 0) return null;
+            return (
+              <div className="flex flex-wrap items-center gap-1">
+                {visibleSources.map((src) => {
+                  const active = selectedSources.includes(src);
+                  const activeStyle =
+                    src === "json-v1"
+                      ? "border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-500/60 dark:bg-amber-500/15 dark:text-amber-200"
+                      : src === "sqlite-v1"
+                      ? "border-sky-400 bg-sky-50 text-sky-800 dark:border-sky-500/60 dark:bg-sky-500/15 dark:text-sky-200"
+                      : src === "codex-sqlite"
+                      ? "border-indigo-400 bg-indigo-50 text-indigo-800 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-200"
+                      : src === "codex-jsonl"
+                      ? "border-cyan-400 bg-cyan-50 text-cyan-800 dark:border-cyan-500/60 dark:bg-cyan-500/15 dark:text-cyan-200"
+                      : src === "cursor-grok"
+                      ? "border-violet-400 bg-violet-50 text-violet-800 dark:border-violet-500/60 dark:bg-violet-500/15 dark:text-violet-200"
+                      : src === "cursor-vscdb"
+                      ? "border-purple-400 bg-purple-50 text-purple-800 dark:border-purple-500/60 dark:bg-purple-500/15 dark:text-purple-200"
+                      : src === "cursor-cli"
+                      ? "border-fuchsia-400 bg-fuchsia-50 text-fuchsia-800 dark:border-fuchsia-500/60 dark:bg-fuchsia-500/15 dark:text-fuchsia-200"
+                      : "border-emerald-400 bg-emerald-50 text-emerald-800 dark:border-emerald-500/60 dark:bg-emerald-500/15 dark:text-emerald-200";
+                  return (
+                    <button
+                      key={src}
+                      type="button"
+                      onClick={() => toggleSource(src)}
+                      className={`h-8.5 rounded-lg border px-2.5 text-[13px] font-medium transition active:scale-[0.98] ${
+                        active
+                          ? activeStyle
+                          : "border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-zinc-300 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200"
+                      }`}
+                    >
+                      {sourceLabel(src)}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()
+        )}
 
         {/* Project filter */}
         <div className="relative inline-flex items-center">
@@ -596,8 +659,10 @@ export function FilterBar({
           <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
         </div>
 
-        {/* Migrated 1.x duplicate toggle (OpenCode only) */}
-        {(activeAgent === "opencode" || activeAgent === "all") &&
+        {/* Migrated duplicate toggle (OpenCode 1.x->2.x and Cursor IDE->Grok) */}
+        {(activeAgent === "opencode" ||
+          activeAgent === "cursor" ||
+          activeAgent === "all") &&
           migratedLegacyCount > 0 && (
           <button
             type="button"

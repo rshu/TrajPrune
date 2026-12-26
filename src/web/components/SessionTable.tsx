@@ -496,7 +496,10 @@ export function SessionTable({
                           {(s.isActive ||
                             s.gitBranch ||
                             s.threadKind === "guardian_review" ||
-                            (s.agent === "codex" &&
+                            ((s.agent === "codex" ||
+                              s.agent === "deepseek-harness" ||
+                              s.agent === "cursor" ||
+                              s.agent === "antigravity") &&
                               s.isSubagent &&
                               s.threadKind !== "guardian_review") ||
                             s.isCompressed ||
@@ -519,7 +522,10 @@ export function SessionTable({
                                   Guardian
                                 </span>
                               )}
-                              {s.agent === "codex" &&
+                              {(s.agent === "codex" ||
+                                s.agent === "deepseek-harness" ||
+                                s.agent === "cursor" ||
+                                s.agent === "antigravity") &&
                                 s.isSubagent &&
                                 s.threadKind !== "guardian_review" && (
                                   <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:border-indigo-500/35 dark:bg-indigo-500/15 dark:text-indigo-300">
@@ -543,7 +549,9 @@ export function SessionTable({
                               )}
                               {s.isMigratedLegacy && (
                                 <span className="rounded-md border border-violet-300 bg-violet-50 px-1.5 py-0.5 text-[11px] font-medium text-violet-700 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-300">
-                                  Migrated to 2.x
+                                  {s.agent === "cursor"
+                                    ? "Migrated to Grok"
+                                    : "Migrated to 2.x"}
                                 </span>
                               )}
                               {!s.isMigratedLegacy &&
@@ -597,7 +605,9 @@ export function SessionTable({
                       </span>
                       {s.version && (
                         <div className="mt-1 font-mono text-[11px] tabular-nums text-zinc-500">
-                          v{s.version}
+                          {s.version.startsWith("v")
+                            ? s.version
+                            : `v${s.version}`}
                         </div>
                       )}
                     </td>
@@ -611,6 +621,16 @@ export function SessionTable({
                             ? s.messageCount > 0
                               ? `${s.messageCount.toLocaleString()} turns`
                               : "Rollout"
+                            : s.agent === "deepseek-harness"
+                            ? s.messageCount > 0
+                              ? `${s.messageCount.toLocaleString()} turns`
+                              : "JSONL"
+                            : s.source === "cursor-grok" && s.messageCount === 0
+                            ? "SQLite"
+                            : s.source === "cursor-cli"
+                            ? `${s.messageCount.toLocaleString()} blobs`
+                            : s.agent === "antigravity"
+                            ? `${s.messageCount.toLocaleString()} steps`
                             : `${s.messageCount.toLocaleString()} msgs`}
                         </div>
                         <div className="mt-0.5 truncate text-[11px] text-zinc-500">
@@ -623,6 +643,19 @@ export function SessionTable({
                             : s.agent === "codex"
                             ? s.originator ||
                               (s.isCompressed ? "zstd rollout" : "jsonl rollout")
+                            : s.agent === "deepseek-harness"
+                            ? s.partCount > 0
+                              ? `${s.partCount.toLocaleString()} steps`
+                              : s.originator || "zstd jsonl"
+                            : s.agent === "cursor"
+                            ? s.source === "cursor-grok"
+                              ? s.originator || "agent-host"
+                              : s.source === "cursor-vscdb"
+                              ? `${s.partCount.toLocaleString()} bubbles`
+                              : "store.db"
+                            : s.agent === "antigravity"
+                            ? s.agentNickname ||
+                              (s.version === "pb" ? "legacy pb" : "sqlite + brain")
                             : s.eventCount > 0
                             ? `${s.eventCount.toLocaleString()} events`
                             : s.partCount > 0
@@ -640,16 +673,37 @@ export function SessionTable({
                         <div className="mt-0.5 text-[11px] text-zinc-500">
                           {s.agent === "claude-code" && (s.bloatBytes ?? 0) > 0
                             ? `${formatBytes(s.bloatBytes!)} bloat`
+                            : s.agent === "deepseek-harness" &&
+                              (s.bloatBytes ?? 0) > 0
+                            ? `${formatBytes(s.bloatBytes!)} old gen`
+                            : s.agent === "antigravity" &&
+                              (s.bloatBytes ?? 0) > 0
+                            ? `${formatBytes(s.bloatBytes!)} step logs`
                             : s.agent === "codex" &&
                               (s.bytes.visualizations ?? 0) > 0
                             ? `+${formatBytes(s.bytes.visualizations!)} media`
                             : `${s.messageCount.toLocaleString()} ${
-                                s.agent === "codex" ? "turns" : "msgs"
+                                s.agent === "codex" ||
+                                s.agent === "deepseek-harness"
+                                  ? "turns"
+                                  : s.agent === "antigravity"
+                                  ? "steps"
+                                  : "msgs"
                               }`}
                         </div>
                       ) : s.agent === "claude-code" && (s.bloatBytes ?? 0) > 0 ? (
                         <div className="mt-0.5 text-[11px] text-orange-700 dark:text-orange-400/90">
                           {formatBytes(s.bloatBytes!)} bloat
+                        </div>
+                      ) : s.agent === "deepseek-harness" &&
+                        (s.bloatBytes ?? 0) > 0 ? (
+                        <div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-400/90">
+                          {formatBytes(s.bloatBytes!)} old gen
+                        </div>
+                      ) : s.agent === "antigravity" &&
+                        (s.bloatBytes ?? 0) > 0 ? (
+                        <div className="mt-0.5 text-[11px] text-teal-700 dark:text-teal-400/90">
+                          {formatBytes(s.bloatBytes!)} step logs
                         </div>
                       ) : s.agent === "codex" &&
                         (s.bytes.visualizations ?? 0) > 0 ? (

@@ -7,7 +7,7 @@
 [![Homebrew](https://img.shields.io/badge/Homebrew-rshu%2Ftrajprune-f59e0b?logo=homebrew&logoColor=white)](https://github.com/rshu/homebrew-trajprune)
 [![License: MIT](https://img.shields.io/badge/License-MIT-64748b)](https://github.com/rshu/TrajPrune/blob/main/LICENSE)
 
-Inspect, filter, and safely prune local coding-agent sessions across **OpenCode (1.x & 2.x)**, **Claude Code**, and **OpenAI Codex** in a single local Web UI and CLI. Built with zero native SQLite dependencies (`node:sqlite` on Node.js 22.5+ or `bun:sqlite` on Bun).
+Inspect, filter, and safely prune local coding-agent sessions across **OpenCode (1.x & 2.x)**, **Claude Code**, **OpenAI Codex**, **DeepSeek Harness**, **Cursor / Grok Build**, and **Antigravity** in a single local Web UI and CLI. Built with zero native SQLite dependencies (`node:sqlite` on Node.js 22.5+ or `bun:sqlite` on Bun).
 
 ![TrajPrune demo showing All Agents overview, split-pane session peek, Clean by Project view, cleanup confirmation modal, and light theme](https://raw.githubusercontent.com/rshu/TrajPrune/main/docs/assets/demo.gif)
 
@@ -64,11 +64,11 @@ trajprune
 # Scope directly to the current project directory
 trajprune --project .
 
-# Try safely with synthetic OpenCode, Claude Code, and Codex data
+# Try safely with synthetic multi-agent demo data
 trajprune --demo
 
 # Override default agent directories or port
-trajprune --opencode-dir ~/.local/share/opencode --claude-dir ~/.claude --codex-dir ~/.codex --port 4317
+trajprune --opencode-dir ~/.local/share/opencode --claude-dir ~/.claude --codex-dir ~/.codex --dsh-dir ~/.dsh --grok-dir ~/.grok --antigravity-dir ~/.gemini/antigravity --port 4317
 ```
 
 Run `trajprune --help` for all CLI flags.
@@ -80,13 +80,16 @@ Run `trajprune --help` for all CLI flags.
 | **OpenCode** (1.x & 2.x) | `~/.local/share/opencode` | Legacy JSON `storage/`, `opencode.db` (v1 & v2 tables + `event` log), orphan events, logs, `VACUUM` | Global & project event aggregates |
 | **Claude Code** | `$CLAUDE_CONFIG_DIR` or `~/.claude` | Full session cleanup or non-destructive bloat pruning (`subagents/`, `tool-results/`), orphan envs/history, caches | `memory/`, PID-locked active sessions |
 | **Codex** (CLI & Desktop) | `$CODEX_HOME` or `~/.codex` | Versioned SQLite DBs, `.jsonl`/`.jsonl.zst` rollouts (including rotated segments), visualizations/images, subagent & Guardian filters, `VACUUM` | `memories/`, `memories_*.sqlite`, `worktrees/` |
+| **DeepSeek Harness** | `$DSH_HOME` or `~/.dsh` | Zstd/plain `.jsonl` transcripts (`v0`–`v4`), subagent hierarchy, projection caches, superseded generations, empty workspaces | `.credentials.yaml`, `skills/`, `plugins/`, `profiles/`, `dsh-runtimes/` |
+| **Cursor / Grok Build** | `~/.grok`, `~/Library/Application Support/Cursor`, `~/.cursor` | Grok Build daemon SQLite sessions, Cursor IDE `state.vscdb` composers & empty drafts, Cursor CLI `store.db`, migrated duplicate detection, shared transcripts & `VACUUM` | `settings.json`, `extensions/`, `skills-cursor/`, `byok.json`, `empty-state-draft` |
+| **Antigravity** | `$ANTIGRAVITY_HOME` or `~/.gemini/antigravity` | Per-conversation SQLite/PB trajectories (`conversations/`), `brain/` transcripts & step-log caches, `conversation_summaries.db` (FTS5 + parent links), `annotations/`, `presence/`, `VACUUM` | `builtin/`, `bin/`, `mcp/`, `plugin_data/`, `installation_id`, live running chats |
 
 See [docs/storage.md](https://github.com/rshu/TrajPrune/blob/main/docs/storage.md) for detailed storage schemas, tables, and maintenance actions.
 
 ## Safety
 
 - **Local-only:** binds strictly to `127.0.0.1` with host/origin validation and a per-session CSRF token.
-- **Live-session guards:** detects running OpenCode, Claude Code, and Codex processes (plus active Claude PID locks) before mutating data.
+- **Live-session guards:** detects running agent processes (plus active Claude PID locks, Grok Build daemon PID, and live Antigravity `CASCADE_RUN_STATUS_RUNNING` conversations) before mutating data.
 - **Automatic backups:** snapshots affected files to `.trajprune-backups/` before destructive operations, with selective per-agent backup cleanup in the UI.
 
 ## Development

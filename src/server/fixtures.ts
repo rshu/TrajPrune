@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { openSqlite } from "./sqlite-driver.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -1977,6 +1978,1055 @@ export async function createCodexDemoFixture(
   fs.writeFileSync(
     path.join(targetDir, "..codex-global-state.json.tmp-1784350822363-demo"),
     JSON.stringify({ stale: true }).repeat(100),
+    "utf8"
+  );
+
+  return targetDir;
+}
+
+function writeMaybeZstdJsonl(
+  basePathWithoutExt: string,
+  records: unknown[]
+): string {
+  const raw = records.map((r) => JSON.stringify(r)).join("\n") + "\n";
+  const zstdCompressSync = (
+    zlib as unknown as { zstdCompressSync?: (input: Buffer) => Buffer }
+  ).zstdCompressSync;
+  if (zstdCompressSync) {
+    const outPath = `${basePathWithoutExt}.jsonl.zstd`;
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, zstdCompressSync(Buffer.from(raw, "utf8")));
+    return outPath;
+  }
+  const outPath = `${basePathWithoutExt}.jsonl`;
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  fs.writeFileSync(outPath, raw, "utf8");
+  return outPath;
+}
+
+/**
+ * Generates a realistic synthetic DeepSeek Harness (~/.dsh) dataset containing:
+ * - Active v4 Zstd root session + delegated child subagent
+ * - Archived multi-generation session (legacy v0 + newer v3 side-by-side)
+ * - Fast per-session projection cache + legacy session_projcache.json + orphaned cache entry
+ * - workspace.json with archived session IDs + empty workspace entry + empty encoded dir
+ * - Protected .credentials.yaml and skills/ directory
+ */
+export async function createDeepSeekDemoFixture(
+  targetDir: string,
+  nowMs = Date.now()
+): Promise<string> {
+  fs.mkdirSync(targetDir, { recursive: true });
+  const ts = (daysAgo: number, hourOffset = 0) =>
+    nowMs - daysAgo * DAY_MS + hourOffset * 3600 * 1000;
+
+  const projWeb = "/Users/dev/projects/acme-web";
+  const projMl = "/Users/dev/projects/deep-swe";
+  const encWeb = "--Users-dev-projects-acme-web--";
+  const encMl = "--Users-dev-projects-deep-swe--";
+
+  const rootId = "session-dsh-11111111-aaaa-4111-8111-111111111111";
+  const subId = "dsh-sub-22222222-bbbb-4222-8222-222222222222";
+  const legacyMigId = "session-dsh-33333333-cccc-4333-8333-333333333333";
+  const orphanId = "session-dsh-99999999-ffff-4999-8999-999999999999";
+
+  // 1. Root v4 Zstd session
+  const rootDir = path.join(targetDir, "sessions", encWeb, rootId);
+  const rootFile = writeMaybeZstdJsonl(path.join(rootDir, "session.v4"), [
+    {
+      type: "session",
+      version: 4,
+      id: rootId,
+      cwd: projWeb,
+      origin: "user",
+      agentPreset: "coder",
+      createdAt: ts(3),
+    },
+    {
+      type: "session/title",
+      time: ts(3),
+      data: { title: "Refactor checkout streaming API & rate limits" },
+    },
+    {
+      type: "user/message",
+      time: ts(3),
+      data: {
+        id: "u1",
+        content: [
+          {
+            type: "text",
+            text: "Audit src/api/checkout.ts for burst traffic bottlenecks and add token-bucket rate limiting.",
+          },
+        ],
+      },
+    },
+    {
+      type: "assistant/message",
+      time: ts(2),
+      data: {
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "reasoning",
+              text: "Token bucket in Redis avoids stampede during flash sales while keeping p99 under 12ms.",
+            },
+            {
+              type: "tool-call",
+              id: "call_dsh_1",
+              name: "read_file",
+              arguments: JSON.stringify({ path: "src/api/checkout.ts" }),
+            },
+            {
+              type: "text",
+              text: "Added Redis sliding-window limiter with per-tenant overrides and delegated load-test verification.",
+            },
+          ],
+        },
+      },
+    },
+    {
+      type: "tool/result",
+      time: ts(2),
+      data: {
+        message: {
+          toolCallId: "call_dsh_1",
+          content: [{ type: "text", text: "export async function handleCheckout() { ... }" }],
+        },
+      },
+    },
+  ]);
+  const rootMtime = new Date(ts(2));
+  fs.utimesSync(rootFile, rootMtime, rootMtime);
+
+  // 2. Delegated child subagent
+  const subDir = path.join(targetDir, "sessions", encWeb, subId);
+  const subFile = writeMaybeZstdJsonl(path.join(subDir, "session.v4"), [
+    {
+      type: "session",
+      version: 4,
+      id: subId,
+      cwd: projWeb,
+      parentSession: rootId,
+      origin: "subagent",
+      agentPreset: "explorer",
+      createdAt: ts(2, -1),
+    },
+    {
+      type: "user/message",
+      time: ts(2, -1),
+      data: {
+        id: "su1",
+        content: [{ type: "text", text: "Find all Redis client callers in src/api." }],
+      },
+    },
+    {
+      type: "assistant/message",
+      time: ts(2, -1),
+      data: {
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "text",
+              text: "Found 4 Redis callers across checkout.ts, cart.ts, and session-store.ts.",
+            },
+          ],
+        },
+      },
+    },
+  ]);
+  fs.utimesSync(subFile, rootMtime, rootMtime);
+
+  // 3. Multi-generation archived session (legacy v0 + active v3)
+  const migDir = path.join(targetDir, "sessions", encMl, legacyMigId);
+  const oldGen = writeMaybeZstdJsonl(path.join(migDir, "session"), [
+    {
+      type: "session",
+      version: 1,
+      id: legacyMigId,
+      cwd: projMl,
+      origin: "user",
+      createdAt: ts(28),
+    },
+    {
+      type: "user/message",
+      time: ts(28),
+      data: {
+        content: [{ type: "text", text: "Legacy v0 payload ".repeat(600) }],
+      },
+    },
+  ]);
+  const newGen = writeMaybeZstdJsonl(path.join(migDir, "session.v3"), [
+    {
+      type: "session",
+      version: 3,
+      id: legacyMigId,
+      cwd: projMl,
+      origin: "user",
+      createdAt: ts(28),
+    },
+    {
+      type: "session/title",
+      time: ts(25),
+      data: { title: "Benchmark KV-cache quantization on long traces" },
+    },
+    {
+      type: "user/message",
+      time: ts(25),
+      data: {
+        content: [{ type: "text", text: "Compare FP8 vs INT4 KV cache memory footprint on 64k context." }],
+      },
+    },
+    {
+      type: "assistant/message",
+      time: ts(25),
+      data: {
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "text",
+              text: "FP8 cut KV memory by 48% with < 0.3% eval delta across SWE-bench Lite.",
+            },
+          ],
+        },
+      },
+    },
+  ]);
+  const migMtime = new Date(ts(25));
+  fs.utimesSync(oldGen, migMtime, migMtime);
+  fs.utimesSync(newGen, migMtime, migMtime);
+
+  // Empty encoded project directory (reclaimable via dsh_purge_empty_workspaces)
+  fs.mkdirSync(path.join(targetDir, "sessions", "--tmp-empty-workspace--"), {
+    recursive: true,
+  });
+
+  // 4. Per-session projection caches + 1 orphaned cache + legacy session_projcache.json
+  writeJson(
+    path.join(
+      targetDir,
+      "storages",
+      "session_projcache",
+      "sessions",
+      `${rootId}.json`
+    ),
+    {
+      version: 1,
+      record: {
+        identity: { cwd: projWeb, createdAt: ts(3), formatVersion: 4 },
+        rows: {
+          title: { val: "Refactor checkout streaming API & rate limits" },
+          sessionStats: { val: { turns: 2, steps: 4 } },
+          tokenUsage: {
+            val: {
+              totals: {
+                uncachedInputTokens: 12400,
+                cacheReadTokens: 6000,
+                outputTokens: 3100,
+              },
+            },
+          },
+        },
+      },
+    }
+  );
+  writeJson(
+    path.join(
+      targetDir,
+      "storages",
+      "session_projcache",
+      "sessions",
+      `${legacyMigId}.json`
+    ),
+    {
+      version: 1,
+      record: {
+        identity: { cwd: projMl, createdAt: ts(28), formatVersion: 3 },
+        rows: {
+          title: { val: "Benchmark KV-cache quantization on long traces" },
+          sessionStats: { val: { turns: 2, steps: 2 } },
+          tokenUsage: {
+            val: {
+              totals: {
+                uncachedInputTokens: 32100,
+                cacheReadTokens: 10000,
+                outputTokens: 6400,
+              },
+            },
+          },
+        },
+      },
+    }
+  );
+  writeJson(
+    path.join(
+      targetDir,
+      "storages",
+      "session_projcache",
+      "sessions",
+      `${orphanId}.json`
+    ),
+    {
+      version: 1,
+      record: {
+        identity: { cwd: "/tmp/deleted-project", createdAt: ts(60), formatVersion: 2 },
+        rows: { title: { val: "Stale orphaned cache entry" } },
+      },
+    }
+  );
+  writeJson(path.join(targetDir, "storages", "session_projcache.json"), {
+    tables: {
+      sessions: {
+        [legacyMigId]: {
+          identity: { cwd: projMl, createdAt: ts(28), formatVersion: 3 },
+          rows: {
+            title: { val: "Benchmark KV-cache quantization on long traces" },
+          },
+        },
+        [orphanId]: {
+          identity: { cwd: "/tmp/deleted-project", createdAt: ts(60) },
+          rows: { title: { val: "Stale orphaned legacy entry" } },
+        },
+      },
+    },
+  });
+
+  // 5. storages/workspace.json (archived + empty workspace entry)
+  writeJson(path.join(targetDir, "storages", "workspace.json"), {
+    global: {
+      archivedSessionIds: [legacyMigId, orphanId],
+      pinnedSessionIds: [rootId],
+      workspaceIds: ["ws-web", "ws-ml", "ws-empty"],
+    },
+    tables: {
+      workspaces: {
+        "ws-web": { id: "ws-web", path: projWeb, sessionIds: [rootId, subId] },
+        "ws-ml": { id: "ws-ml", path: projMl, sessionIds: [legacyMigId] },
+        "ws-empty": {
+          id: "ws-empty",
+          path: "/tmp/old-removed-repo",
+          sessionIds: [orphanId],
+        },
+      },
+    },
+  });
+
+  // 6. Protected files that must NEVER be deleted
+  fs.writeFileSync(
+    path.join(targetDir, ".credentials.yaml"),
+    "api_key: red_demo_do_not_delete\n",
+    "utf8"
+  );
+  fs.mkdirSync(path.join(targetDir, "skills", "custom-skill"), {
+    recursive: true,
+  });
+  fs.writeFileSync(
+    path.join(targetDir, "skills", "custom-skill", "SKILL.md"),
+    "# Protected DeepSeek Harness skill\n",
+    "utf8"
+  );
+
+  return targetDir;
+}
+
+/**
+ * Generates realistic synthetic Cursor / Grok Build datasets across all 3 backends:
+ * - Grok Build (~/.grok/agent-host-daemon/): root + subagent session, data.sqlite, daemon.log
+ * - Cursor IDE (Cursor AppSupport): globalStorage/state.vscdb (migrated duplicate, IDE-only, empty draft, protected empty-state-draft),
+ *   agent-host-import-ledger.json, workspaceStorage/, AgentStores/, molten/media-cache/
+ * - Cursor CLI (~/.cursor): chats/<wsHash>/<uuid>/store.db, projects/.../agent-transcripts/ + 1 orphaned transcript
+ * - Protected settings.json, skills-cursor/, byok.json
+ */
+export async function createCursorDemoFixture(
+  cursorDir: string,
+  cursorAppDir: string,
+  grokDir: string,
+  nowMs = Date.now()
+): Promise<{ cursorDir: string; cursorAppDir: string; grokDir: string }> {
+  fs.mkdirSync(cursorDir, { recursive: true });
+  fs.mkdirSync(cursorAppDir, { recursive: true });
+  fs.mkdirSync(grokDir, { recursive: true });
+
+  const ts = (daysAgo: number, hourOffset = 0) =>
+    nowMs - daysAgo * DAY_MS + hourOffset * 3600 * 1000;
+
+  const projWeb = "/Users/dev/projects/acme-web";
+  const projApi = "/Users/dev/projects/billing-api";
+  const encWeb = "Users-dev-projects-acme-web";
+
+  const sharedMigratedId = "a1111111-1111-4111-8111-111111111111";
+  const grokSubId = "a2222222-2222-4222-8222-222222222222";
+  const vscdbOnlyId = "b3333333-3333-4333-8333-333333333333";
+  const emptyDraftId = "b4444444-4444-4444-8444-444444444444";
+  const cliChatId = "c5555555-5555-4555-8555-555555555555";
+  const orphanTranscriptId = "d6666666-6666-4666-8666-666666666666";
+
+  // ---- 1. Grok Build (~/.grok/agent-host-daemon/) ----
+  const grokDaemon = path.join(grokDir, "agent-host-daemon");
+  const grokRootDir = path.join(grokDaemon, "sessions", sharedMigratedId);
+  fs.mkdirSync(grokRootDir, { recursive: true });
+  writeJson(path.join(grokRootDir, "meta.json"), {
+    sessionId: sharedMigratedId,
+    title: "Migrate GraphQL subscriptions to SSE stream",
+    createdAtMs: ts(5),
+    updatedAtMs: ts(4),
+    isArchived: false,
+    workspacePaths: [projWeb],
+    origin: "migrated-from-renderer-cas",
+  });
+  const grokRootDb = await openSqlite(path.join(grokRootDir, "session.sqlite"), {
+    readonly: false,
+    create: true,
+  });
+  try {
+    grokRootDb.exec(`
+      CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value BLOB);
+    `);
+    grokRootDb.run(
+      `INSERT INTO cursorDiskKV VALUES (?, ?)`,
+      "agentKv:blob:001",
+      JSON.stringify({
+        role: "user",
+        content: "Replace our GraphQL WebSocket subscription layer with SSE for order status updates.",
+      })
+    );
+    grokRootDb.run(
+      `INSERT INTO cursorDiskKV VALUES (?, ?)`,
+      "agentKv:blob:002",
+      JSON.stringify({
+        role: "assistant",
+        content: [
+          {
+            type: "reasoning",
+            text: "SSE eliminates sticky-session load balancer issues while supporting automatic EventSource reconnect.",
+          },
+          {
+            type: "text",
+            text: "Replaced ws subscription endpoint with /api/orders/stream SSE handler and updated React hook.",
+          },
+        ],
+      })
+    );
+  } finally {
+    grokRootDb.close();
+  }
+
+  // Grok subagent session
+  const grokSubDir = path.join(grokDaemon, "sessions", grokSubId);
+  fs.mkdirSync(grokSubDir, { recursive: true });
+  writeJson(path.join(grokSubDir, "meta.json"), {
+    sessionId: grokSubId,
+    title: "Subagent: verify EventSource retry backoff tests",
+    createdAtMs: ts(4, -2),
+    updatedAtMs: ts(4, -1),
+    isArchived: true,
+    workspacePaths: [projWeb],
+  });
+  const grokSubDb = await openSqlite(path.join(grokSubDir, "session.sqlite"), {
+    readonly: false,
+    create: true,
+  });
+  try {
+    grokSubDb.exec(`CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value BLOB);`);
+    grokSubDb.run(
+      `INSERT INTO cursorDiskKV VALUES (?, ?)`,
+      "agentKv:blob:s1",
+      JSON.stringify({ role: "assistant", content: "All 9 SSE reconnect tests pass." })
+    );
+  } finally {
+    grokSubDb.close();
+  }
+
+  // Grok data.sqlite with subagent link + execConfig
+  const grokDataDb = await openSqlite(path.join(grokDaemon, "data.sqlite"), {
+    readonly: false,
+    create: true,
+  });
+  try {
+    grokDataDb.exec(`CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB);`);
+    grokDataDb.run(
+      `INSERT INTO ItemTable VALUES (?, ?)`,
+      `agentHostDaemon:execConfig:${sharedMigratedId}`,
+      JSON.stringify({ model: "grok-code-fast" })
+    );
+    grokDataDb.run(
+      `INSERT INTO ItemTable VALUES (?, ?)`,
+      `agentHostDaemon:subagentChild:${sharedMigratedId}:call_sub_1`,
+      JSON.stringify(grokSubId)
+    );
+  } finally {
+    grokDataDb.close();
+  }
+
+  // Grok daemon.log (aux cache) + protected byok.json
+  fs.writeFileSync(
+    path.join(grokDaemon, "daemon.log"),
+    "[info] agent-host-daemon heartbeat ok\n".repeat(300),
+    "utf8"
+  );
+  writeJson(path.join(grokDir, "byok.json"), { provider: "protected-demo" });
+
+  // ---- 2. Cursor IDE (state.vscdb + workspaceStorage + ledger + AgentStores) ----
+  const globalStorage = path.join(cursorAppDir, "User", "globalStorage");
+  fs.mkdirSync(globalStorage, { recursive: true });
+  const vscdbPath = path.join(globalStorage, "state.vscdb");
+  const vscdb = await openSqlite(vscdbPath, { readonly: false, create: true });
+  try {
+    vscdb.exec(`
+      CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB);
+      CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value BLOB);
+    `);
+    vscdb.run(
+      `INSERT INTO ItemTable VALUES ('cursorAuth/cachedEmail', 'dev@example.com')`
+    );
+
+    // 2a. Migrated duplicate of sharedMigratedId
+    vscdb.run(
+      `INSERT INTO cursorDiskKV VALUES (?, ?)`,
+      `composerData:${sharedMigratedId}`,
+      JSON.stringify({
+        composerId: sharedMigratedId,
+        name: "Migrate GraphQL subscriptions to SSE stream",
+        createdAt: ts(5),
+        lastUpdatedAt: ts(4),
+        isArchived: false,
+        unifiedMode: "agent",
+        workspaceUris: [`file://${projWeb}`],
+        modelConfig: { modelName: "claude-sonnet-4.5" },
+        fullConversationHeadersOnly: [{ bubbleId: "bub_m1", type: 1 }],
+      })
+    );
+    vscdb.run(
+      `INSERT INTO cursorDiskKV VALUES (?, ?)`,
+      `bubbleId:${sharedMigratedId}:bub_m1`,
+      JSON.stringify({
+        type: 1,
+        text: "Replace our GraphQL WebSocket subscription layer with SSE for order status updates.",
+        createdAt: new Date(ts(5)).toISOString(),
+      })
+    );
+
+    // 2b. Cursor IDE-only session (20 days old, with bubbles + checkpoint + diff)
+    vscdb.run(
+      `INSERT INTO cursorDiskKV VALUES (?, ?)`,
+      `composerData:${vscdbOnlyId}`,
+      JSON.stringify({
+        composerId: vscdbOnlyId,
+        name: "Optimize Rust invoice PDF renderer memory",
+        createdAt: ts(21),
+        lastUpdatedAt: ts(20),
+        isArchived: false,
+        unifiedMode: "agent",
+        workspaceUris: [`file://${projApi}`],
+        modelConfig: { modelName: "gpt-5.2-codex" },
+        fullConversationHeadersOnly: [
+          { bubbleId: "bub_v1", type: 1 },
+          { bubbleId: "bub_v2", type: 2 },
+        ],
+      })
+    );
+    vscdb.run(
+      `INSERT INTO cursorDiskKV VALUES (?, ?)`,
+      `bubbleId:${vscdbOnlyId}:bub_v1`,
+      JSON.stringify({
+        type: 1,
+        text: "Invoice PDF generation spikes to 1.8 GB RSS on 500-line invoices. Profile and stream chunks instead.",
+        createdAt: new Date(ts(21)).toISOString(),
+      })
+    );
+    vscdb.run(
+      `INSERT INTO cursorDiskKV VALUES (?, ?)`,
+      `bubbleId:${vscdbOnlyId}:bub_v2`,
+      JSON.stringify({
+        type: 2,
+        thinking: { text: "Buffering full rasterized pages in Vec<u8> causes peak RSS spike." },
+        text: "Switched PDF writer to chunked BufWriter flushing per page; peak RSS dropped to 94 MB.",
+        toolFormerData: {
+          name: "run_terminal_cmd",
+          status: "completed",
+          params: JSON.stringify({ command: "cargo test pdf_stream" }),
+          result: "test result: ok. 8 passed; 0 failed",
+        },
+        createdAt: new Date(ts(20)).toISOString(),
+      })
+    );
+    vscdb.run(
+      `INSERT INTO cursorDiskKV VALUES (?, ?)`,
+      `checkpointId:${vscdbOnlyId}:cp_1`,
+      JSON.stringify({ snapshot: "checkpoint data ".repeat(400) })
+    );
+    vscdb.run(
+      `INSERT INTO cursorDiskKV VALUES (?, ?)`,
+      `codeBlockDiff:${vscdbOnlyId}:diff_1`,
+      JSON.stringify({ file: "src/pdf/writer.rs", delta: "+48 -19" })
+    );
+
+    // 2c. Empty draft composer (reclaimable via cursor_purge_empty_drafts)
+    vscdb.run(
+      `INSERT INTO cursorDiskKV VALUES (?, ?)`,
+      `composerData:${emptyDraftId}`,
+      JSON.stringify({
+        composerId: emptyDraftId,
+        name: "",
+        createdAt: ts(35),
+        lastUpdatedAt: ts(35),
+        fullConversationHeadersOnly: [],
+      })
+    );
+
+    // 2d. Protected sentinel `empty-state-draft` (must NEVER be scanned or deleted!)
+    vscdb.run(
+      `INSERT INTO cursorDiskKV VALUES (?, ?)`,
+      `composerData:empty-state-draft`,
+      JSON.stringify({ composerId: "empty-state-draft", name: "" })
+    );
+  } finally {
+    vscdb.close();
+  }
+
+  // User/globalStorage/agent-host-import-ledger.json
+  writeJson(path.join(globalStorage, "agent-host-import-ledger.json"), {
+    targets: {
+      grok: {
+        held: [sharedMigratedId],
+      },
+    },
+  });
+
+  // workspaceStorage/<hash>/workspace.json + state.vscdb
+  const wsHashDir = path.join(cursorAppDir, "User", "workspaceStorage", "ws_demo_01");
+  fs.mkdirSync(wsHashDir, { recursive: true });
+  writeJson(path.join(wsHashDir, "workspace.json"), {
+    folder: `file://${projApi}`,
+  });
+  const wsDb = await openSqlite(path.join(wsHashDir, "state.vscdb"), {
+    readonly: false,
+    create: true,
+  });
+  try {
+    wsDb.exec(`CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB);`);
+    wsDb.run(
+      `INSERT INTO ItemTable VALUES ('composer.composerData', ?)`,
+      JSON.stringify({
+        allComposers: [{ composerId: vscdbOnlyId }, { composerId: emptyDraftId }],
+      })
+    );
+  } finally {
+    wsDb.close();
+  }
+
+  // Protected settings.json + molten media cache
+  writeJson(path.join(cursorAppDir, "User", "settings.json"), {
+    "editor.fontSize": 13,
+  });
+  fs.mkdirSync(path.join(cursorAppDir, "molten", "media-cache"), {
+    recursive: true,
+  });
+  fs.writeFileSync(
+    path.join(cursorAppDir, "molten", "media-cache", "thumb.bin"),
+    Buffer.alloc(24_000, 0x42)
+  );
+  fs.mkdirSync(
+    path.join(cursorAppDir, "AgentStores", "cursor_agent_stores", sharedMigratedId),
+    { recursive: true }
+  );
+  fs.writeFileSync(
+    path.join(
+      cursorAppDir,
+      "AgentStores",
+      "cursor_agent_stores",
+      sharedMigratedId,
+      "state.bin"
+    ),
+    Buffer.alloc(8192, 0x11)
+  );
+
+  // ---- 3. Cursor CLI (~/.cursor/chats & ~/.cursor/projects/.../agent-transcripts) ----
+  const cliChatDir = path.join(cursorDir, "chats", "ws_hash_demo", cliChatId);
+  fs.mkdirSync(cliChatDir, { recursive: true });
+  writeJson(path.join(cliChatDir, "meta.json"), {
+    cwd: projWeb,
+    createdAtMs: ts(10),
+    updatedAtMs: ts(9),
+  });
+  const storeDb = await openSqlite(path.join(cliChatDir, "store.db"), {
+    readonly: false,
+    create: true,
+  });
+  try {
+    storeDb.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+      CREATE TABLE blobs (id TEXT PRIMARY KEY, data BLOB);
+    `);
+    const hexMeta = Buffer.from(
+      JSON.stringify({
+        name: "CLI: generate OpenAPI TypeScript SDK",
+        createdAt: ts(10),
+      }),
+      "utf8"
+    ).toString("hex");
+    storeDb.run(`INSERT INTO meta VALUES ('0', ?)`, hexMeta);
+    storeDb.run(
+      `INSERT INTO blobs VALUES ('b1', ?)`,
+      JSON.stringify({
+        role: "user",
+        content: "Generate typed fetch hooks from docs/openapi.yaml.",
+      })
+    );
+    storeDb.run(
+      `INSERT INTO blobs VALUES ('b2', ?)`,
+      JSON.stringify({
+        role: "assistant",
+        content: "Generated src/api/generated.ts with strict Zod response schemas.",
+      })
+    );
+  } finally {
+    storeDb.close();
+  }
+
+  // Shared companion transcript for sharedMigratedId + 1 orphaned transcript
+  const sharedTranscriptDir = path.join(
+    cursorDir,
+    "projects",
+    encWeb,
+    "agent-transcripts",
+    sharedMigratedId
+  );
+  fs.mkdirSync(sharedTranscriptDir, { recursive: true });
+  writeJsonl(path.join(sharedTranscriptDir, `${sharedMigratedId}.jsonl`), [
+    {
+      role: "user",
+      message: {
+        content: [
+          {
+            type: "text",
+            text: "<user_query>Replace our GraphQL WebSocket subscription layer with SSE for order status updates.</user_query>",
+          },
+        ],
+      },
+    },
+    {
+      role: "assistant",
+      message: {
+        content: [
+          {
+            type: "text",
+            text: "Replaced ws subscription endpoint with /api/orders/stream SSE handler and updated React hook.",
+          },
+        ],
+      },
+    },
+  ]);
+
+  const orphanTranscriptDir = path.join(
+    cursorDir,
+    "projects",
+    encWeb,
+    "agent-transcripts",
+    orphanTranscriptId
+  );
+  fs.mkdirSync(orphanTranscriptDir, { recursive: true });
+  writeJsonl(path.join(orphanTranscriptDir, `${orphanTranscriptId}.jsonl`), [
+    { role: "user", content: "Orphaned transcript from removed composer".repeat(20) },
+  ]);
+
+  // Protected skills-cursor/
+  fs.mkdirSync(path.join(cursorDir, "skills-cursor", "demo-skill"), {
+    recursive: true,
+  });
+  fs.writeFileSync(
+    path.join(cursorDir, "skills-cursor", "demo-skill", "SKILL.md"),
+    "# Protected Cursor skill\n",
+    "utf8"
+  );
+
+  return { cursorDir, cursorAppDir, grokDir };
+}
+
+/**
+ * Generates a realistic synthetic Antigravity (~/.gemini/antigravity) dataset containing:
+ * - Root conversation + delegated research subagent + archived conversation
+ * - Per-conversation SQLite DBs in conversations/<uuid>.db
+ * - conversation_summaries.db with conversation_summaries, conversations_fts, conversation_parents
+ * - brain/<uuid>/ with .system_generated/logs/transcript.jsonl, steps/, tasks/, scratch/
+ * - 1 orphaned brain/<uuid>/ + annotations/<uuid>.pbtxt + presence/<uuid>.lock
+ * - log/, cache/, crashes/, brain/tempmediaStorage/
+ * - Protected builtin/, mcp/, installation_id, antigravity_state.pbtxt
+ */
+export async function createAntigravityDemoFixture(
+  targetDir: string,
+  nowMs = Date.now()
+): Promise<string> {
+  fs.mkdirSync(targetDir, { recursive: true });
+  const ts = (daysAgo: number, hourOffset = 0) =>
+    nowMs - daysAgo * DAY_MS + hourOffset * 3600 * 1000;
+  const iso = (ms: number) => new Date(ms).toISOString();
+
+  const projWeb = "/Users/dev/projects/acme-web";
+  const projMl = "/Users/dev/projects/deep-swe";
+
+  const rootId = "e1111111-1111-4111-8111-111111111111";
+  const subId = "e2222222-2222-4222-8222-222222222222";
+  const archivedId = "e3333333-3333-4333-8333-333333333333";
+  const orphanId = "e9999999-9999-4999-8999-999999999999";
+
+  // 1. conversation_summaries.db
+  const summariesDbPath = path.join(targetDir, "conversation_summaries.db");
+  const sdb = await openSqlite(summariesDbPath, { readonly: false, create: true });
+  try {
+    sdb.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        preview TEXT NOT NULL DEFAULT '',
+        step_count INTEGER NOT NULL DEFAULT 0,
+        last_modified_time DATETIME NOT NULL,
+        workspace_uris TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT '',
+        project_id TEXT NOT NULL DEFAULT '',
+        agent_name TEXT NOT NULL DEFAULT '',
+        parent_conversation_id TEXT NOT NULL DEFAULT '',
+        nesting_depth INTEGER NOT NULL DEFAULT 0,
+        not_fully_idle NUMERIC NOT NULL DEFAULT 0,
+        killed NUMERIC NOT NULL DEFAULT 0,
+        last_user_input_time DATETIME NOT NULL
+      );
+      CREATE TABLE conversation_parents (
+        conversation_id TEXT PRIMARY KEY,
+        parent_id TEXT NOT NULL
+      );
+      CREATE VIRTUAL TABLE conversations_fts USING fts5(
+        conversation_id UNINDEXED,
+        chunk_index UNINDEXED,
+        title,
+        workspace,
+        user_body,
+        agent_body
+      );
+    `);
+
+    sdb.run(
+      `INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, '', '', 0, 0, 0, ?)`,
+      rootId,
+      "Redesign multi-agent trajectory workspace UI",
+      "Redesign multi-agent trajectory workspace UI",
+      48,
+      iso(ts(1)),
+      JSON.stringify([`file://${projWeb}`]),
+      "CASCADE_RUN_STATUS_IDLE",
+      "proj-web",
+      iso(ts(1))
+    );
+    sdb.run(
+      `INSERT INTO conversation_summaries VALUES (?, '', '', ?, ?, ?, ?, '', ?, 'research', ?, 1, 0, 0, '0001-01-01 00:00:00+00:00')`,
+      subId,
+      14,
+      iso(ts(1, -1)),
+      JSON.stringify([`file://${projWeb}`]),
+      "CASCADE_RUN_STATUS_IDLE",
+      "proj-web",
+      rootId
+    );
+    sdb.run(
+      `INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, '', '', 0, 0, 0, ?)`,
+      archivedId,
+      "Evaluate distributed cache eviction latency",
+      "Evaluate distributed cache eviction latency",
+      22,
+      iso(ts(34)),
+      JSON.stringify([`file://${projMl}`]),
+      "CASCADE_RUN_STATUS_IDLE",
+      "proj-ml",
+      iso(ts(34))
+    );
+    sdb.run(`INSERT INTO conversation_parents VALUES (?, ?)`, subId, rootId);
+    sdb.run(
+      `INSERT INTO conversations_fts (conversation_id, chunk_index, title, workspace, user_body, agent_body) VALUES (?, 0, ?, ?, ?, ?)`,
+      archivedId,
+      "Evaluate distributed cache eviction latency",
+      projMl,
+      "Benchmark LRU vs W-TinyLFU on 10M request replay.",
+      "W-TinyLFU raised hit ratio by 6.4% while holding p99 under 0.9ms."
+    );
+  } finally {
+    sdb.close();
+  }
+
+  // 2. Per-conversation SQLite DBs in conversations/<uuid>.db
+  const convDir = path.join(targetDir, "conversations");
+  fs.mkdirSync(convDir, { recursive: true });
+  for (const [id, daysAgo] of [
+    [rootId, 1],
+    [subId, 1],
+    [archivedId, 34],
+  ] as const) {
+    const cdbPath = path.join(convDir, `${id}.db`);
+    const cdb = await openSqlite(cdbPath, { readonly: false, create: true });
+    try {
+      cdb.exec(`
+        CREATE TABLE trajectory_meta (trajectory_id TEXT PRIMARY KEY, cascade_id TEXT);
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB);
+      `);
+      cdb.run(`INSERT INTO trajectory_meta VALUES (?, ?)`, id, id);
+      cdb.run(
+        `INSERT INTO steps VALUES (0, 1, ?)`,
+        Buffer.from("synthetic protobuf step payload ".repeat(120))
+      );
+    } finally {
+      cdb.close();
+    }
+    const mtime = new Date(ts(daysAgo));
+    fs.utimesSync(cdbPath, mtime, mtime);
+  }
+
+  // 3. brain/<uuid>/ transcripts, step logs, scratch, and artifacts
+  const rootBrain = path.join(targetDir, "brain", rootId);
+  writeJsonl(
+    path.join(rootBrain, ".system_generated", "logs", "transcript.jsonl"),
+    [
+      {
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: iso(ts(2)),
+        content:
+          "<USER_REQUEST>\nRedesign the workspace navigation so 6+ AI coding agents stay clean without wrapping.\n</USER_REQUEST>",
+      },
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: iso(ts(1)),
+        model: "gemini-4-hydrogen-high",
+        input_tokens: 18500,
+        cache_read_tokens: 9200,
+        output_tokens: 1450,
+        thought:
+          "A collapsible left agent rail plus unified 4-KPI summary strip scales smoothly to 10+ trajectory formats.",
+        content:
+          "Implemented the collapsible left agent sidebar, centralized agent registry, contextual source filter, and vertical maintenance modal.",
+        tool_calls: [
+          {
+            name: "edit_file",
+            args: { Path: "src/web/App.tsx" },
+          },
+        ],
+      },
+    ]
+  );
+  fs.mkdirSync(path.join(rootBrain, ".system_generated", "steps", "1"), {
+    recursive: true,
+  });
+  fs.writeFileSync(
+    path.join(rootBrain, ".system_generated", "steps", "1", "output.txt"),
+    "large command stdout dump\n".repeat(1200),
+    "utf8"
+  );
+  fs.mkdirSync(path.join(rootBrain, "scratch"), { recursive: true });
+  fs.writeFileSync(
+    path.join(rootBrain, "scratch", "layout_notes.md"),
+    "# Layout notes\n",
+    "utf8"
+  );
+
+  const subBrain = path.join(targetDir, "brain", subId);
+  writeJsonl(
+    path.join(subBrain, ".system_generated", "logs", "transcript.jsonl"),
+    [
+      {
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: iso(ts(1, -2)),
+        content: "Survey existing UI components and color tokens.",
+      },
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: iso(ts(1, -1)),
+        model: "gemini-4-flash",
+        input_tokens: 4200,
+        output_tokens: 410,
+        content: "Catalogued 6 component files and Tailwind dark/light tokens.",
+      },
+    ]
+  );
+
+  // Orphaned brain + annotation + presence
+  const orphanBrain = path.join(targetDir, "brain", orphanId);
+  fs.mkdirSync(path.join(orphanBrain, ".system_generated", "steps", "0"), {
+    recursive: true,
+  });
+  fs.writeFileSync(
+    path.join(orphanBrain, ".system_generated", "steps", "0", "output.txt"),
+    "orphaned step output\n".repeat(400),
+    "utf8"
+  );
+
+  // 4. annotations/*.pbtxt & presence/*.lock
+  fs.mkdirSync(path.join(targetDir, "annotations"), { recursive: true });
+  fs.writeFileSync(
+    path.join(targetDir, "annotations", `${rootId}.pbtxt`),
+    `title:"Redesign multi-agent trajectory workspace UI"\n`,
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(targetDir, "annotations", `${archivedId}.pbtxt`),
+    `title:"Evaluate distributed cache eviction latency"  archived:true\n`,
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(targetDir, "annotations", `${orphanId}.pbtxt`),
+    `title:"Deleted conversation annotation"\n`,
+    "utf8"
+  );
+  fs.mkdirSync(path.join(targetDir, "presence"), { recursive: true });
+  fs.writeFileSync(path.join(targetDir, "presence", `${rootId}.lock`), "", "utf8");
+  fs.writeFileSync(path.join(targetDir, "presence", `${orphanId}.lock`), "", "utf8");
+
+  // 5. Aux caches (log/, cache/, crashes/, brain/tempmediaStorage/)
+  fs.mkdirSync(path.join(targetDir, "log"), { recursive: true });
+  fs.writeFileSync(
+    path.join(targetDir, "log", "cli-demo.log"),
+    "[info] hub listening\n".repeat(400),
+    "utf8"
+  );
+  fs.mkdirSync(path.join(targetDir, "cache"), { recursive: true });
+  fs.writeFileSync(
+    path.join(targetDir, "cache", "index.bin"),
+    Buffer.alloc(12_000, 0x55)
+  );
+  fs.mkdirSync(path.join(targetDir, "brain", "tempmediaStorage"), {
+    recursive: true,
+  });
+  fs.writeFileSync(
+    path.join(targetDir, "brain", "tempmediaStorage", "preview.png"),
+    Buffer.alloc(16_000, 0x22)
+  );
+
+  // 6. Protected files that must NEVER be deleted
+  fs.writeFileSync(
+    path.join(targetDir, "installation_id"),
+    "demo-installation-id-protected\n",
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(targetDir, "antigravity_state.pbtxt"),
+    "onboarding_completed: true\n",
+    "utf8"
+  );
+  fs.mkdirSync(path.join(targetDir, "mcp"), { recursive: true });
+  fs.writeFileSync(
+    path.join(targetDir, "mcp", "servers.json"),
+    JSON.stringify({ protected: true }),
     "utf8"
   );
 

@@ -4,20 +4,18 @@ import {
   AlertTriangle,
   ArchiveRestore,
   Check,
-  Cpu,
   Database,
   FileClock,
   FileText,
+  FolderArchive,
   FolderX,
   HardDrive,
   History,
-  Layers,
   Loader2,
   RefreshCw,
   Scissors,
   ShieldCheck,
   Sparkles,
-  Terminal,
   Trash2,
   X,
 } from "lucide-react";
@@ -32,12 +30,16 @@ import {
 } from "../../shared/selection.js";
 import type {
   AgentId,
+  AntigravityOverview,
   BackupEntry,
   ClaudeOverview,
   CodexOverview,
+  CursorOverview,
+  DeepSeekOverview,
   MaintenanceAction,
   StorageOverview,
 } from "../../shared/types.js";
+import { AGENT_META, AGENT_ORDER } from "../utils/agents.js";
 import { formatBytes, formatDateTime } from "../utils/format.js";
 
 interface Props {
@@ -46,6 +48,9 @@ interface Props {
   overview: StorageOverview;
   claudeOverview: ClaudeOverview;
   codexOverview: CodexOverview;
+  deepseekOverview: DeepSeekOverview;
+  cursorOverview: CursorOverview;
+  antigravityOverview: AntigravityOverview;
   busyAction: MaintenanceAction | null;
   backupsBusy: boolean;
   onRecheckProcesses: () => void;
@@ -294,6 +299,9 @@ export function MaintenanceModal({
   overview,
   claudeOverview,
   codexOverview,
+  deepseekOverview,
+  cursorOverview,
+  antigravityOverview,
   busyAction,
   backupsBusy,
   onRecheckProcesses,
@@ -310,11 +318,63 @@ export function MaintenanceModal({
   const sqliteBlocked = opencodeRunningCount > 0 && !forceWhileRunning;
   const codexRunningCount = codexOverview.runningProcesses.length;
   const codexSqliteBlocked = codexRunningCount > 0 && !forceWhileRunning;
+  const deepseekRunningCount = deepseekOverview.runningProcesses.length;
+  const deepseekBlocked = deepseekRunningCount > 0 && !forceWhileRunning;
+  const cursorRunningCount = cursorOverview.runningProcesses.length;
+  const cursorSqliteBlocked = cursorRunningCount > 0 && !forceWhileRunning;
+  const agyRunningCount = antigravityOverview.runningProcesses.length;
+  const agySqliteBlocked = agyRunningCount > 0 && !forceWhileRunning;
 
   const claudeBloatBytes =
     claudeOverview.subagentsBytes +
     claudeOverview.toolResultsBytes +
     claudeOverview.workflowsBytes;
+
+  const navStats: Record<AgentId, { backups: number; freeable: number }> = {
+    opencode: {
+      backups: overview.backups.length,
+      freeable:
+        overview.dbFreelistBytes +
+        overview.orphanedEvents.bytes +
+        overview.logDirBytes,
+    },
+    "claude-code": {
+      backups: claudeOverview.backups.length,
+      freeable:
+        claudeBloatBytes +
+        claudeOverview.orphanedSessionEnv.bytes +
+        claudeOverview.orphanedFileHistory.bytes +
+        claudeOverview.auxCacheBytes.total,
+    },
+    codex: {
+      backups: codexOverview.backups.length,
+      freeable:
+        codexOverview.totalSqliteFreelistBytes +
+        codexOverview.logsDbBytes +
+        codexOverview.auxCacheBytes.total,
+    },
+    "deepseek-harness": {
+      backups: deepseekOverview.backups.length,
+      freeable:
+        deepseekOverview.legacyGenerationBytes +
+        deepseekOverview.orphanedCacheBytes,
+    },
+    cursor: {
+      backups: cursorOverview.backups.length,
+      freeable:
+        cursorOverview.vscdbFreelistBytes +
+        cursorOverview.orphanedTranscriptBytes +
+        cursorOverview.auxCacheBytes.total,
+    },
+    antigravity: {
+      backups: antigravityOverview.backups.length,
+      freeable:
+        antigravityOverview.summariesDbFreelistBytes +
+        antigravityOverview.stepLogsBytes +
+        antigravityOverview.orphanedBrainBytes +
+        antigravityOverview.auxCacheBytes.total,
+    },
+  };
 
   useEffect(() => {
     if (open) {
@@ -350,7 +410,7 @@ export function MaintenanceModal({
       }}
       className="animate-occ-fade fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs dark:bg-black/70"
     >
-      <div className="animate-occ-modal flex max-h-[88vh] w-full max-w-2xl flex-col rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
+      <div className="animate-occ-modal flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
         <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-4 dark:border-zinc-800">
           <div className="flex items-center gap-2.5">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-400">
@@ -374,62 +434,50 @@ export function MaintenanceModal({
           </button>
         </div>
 
-        {/* Agent Switcher inside Maintenance Modal */}
-        <div className="flex items-center gap-2 border-b border-zinc-200 bg-zinc-50/80 px-5 py-2.5 dark:border-zinc-800 dark:bg-zinc-950/50">
-          <button
-            type="button"
-            onClick={() => setTab("opencode")}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
-              tab === "opencode"
-                ? "border-emerald-400 bg-emerald-50 text-emerald-800 shadow-2xs dark:border-emerald-500/50 dark:bg-emerald-500/15 dark:text-emerald-200"
-                : "border-transparent text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-200"
-            }`}
+        {/* Scalable Split-Pane Body: Vertical Agent Nav (desktop) / Scrollable Strip (mobile) */}
+        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+          <nav
+            aria-label="Maintenance agent selector"
+            className="flex shrink-0 gap-1 overflow-x-auto border-b border-zinc-200 bg-zinc-50/80 p-2.5 dark:border-zinc-800 dark:bg-zinc-950/50 md:w-52 md:flex-col md:overflow-x-visible md:overflow-y-auto md:border-r md:border-b-0"
           >
-            <Layers className="h-3.5 w-3.5" />
-            OpenCode
-            {overview.backups.length > 0 && (
-              <span className="rounded bg-black/5 px-1.5 py-0.5 font-mono text-[10px] dark:bg-white/10">
-                {overview.backups.length} backups
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("claude-code")}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
-              tab === "claude-code"
-                ? "border-orange-400 bg-orange-50 text-orange-800 shadow-2xs dark:border-orange-500/50 dark:bg-orange-500/15 dark:text-orange-200"
-                : "border-transparent text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-200"
-            }`}
-          >
-            <Terminal className="h-3.5 w-3.5" />
-            Claude Code
-            {claudeOverview.backups.length > 0 && (
-              <span className="rounded bg-black/5 px-1.5 py-0.5 font-mono text-[10px] dark:bg-white/10">
-                {claudeOverview.backups.length} backups
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("codex")}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
-              tab === "codex"
-                ? "border-indigo-400 bg-indigo-50 text-indigo-800 shadow-2xs dark:border-indigo-500/50 dark:bg-indigo-500/15 dark:text-indigo-200"
-                : "border-transparent text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-200"
-            }`}
-          >
-            <Cpu className="h-3.5 w-3.5" />
-            Codex
-            {codexOverview.backups.length > 0 && (
-              <span className="rounded bg-black/5 px-1.5 py-0.5 font-mono text-[10px] dark:bg-white/10">
-                {codexOverview.backups.length} backups
-              </span>
-            )}
-          </button>
-        </div>
+            {AGENT_ORDER.map((id) => {
+              const meta = AGENT_META[id];
+              const Icon = meta.icon;
+              const stat = navStats[id];
+              const active = tab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTab(id)}
+                  className={`flex shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition md:w-full ${
+                    active
+                      ? meta.activeNavClass
+                      : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-200"
+                  }`}
+                >
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{meta.shortLabel}</span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1 font-mono text-[10px] tabular-nums">
+                    {stat.freeable > 0 && (
+                      <span className="hidden text-amber-700 dark:text-amber-300 md:inline">
+                        {formatBytes(stat.freeable)}
+                      </span>
+                    )}
+                    {stat.backups > 0 && (
+                      <span className="rounded bg-black/5 px-1 py-0.5 dark:bg-white/10">
+                        {stat.backups}
+                      </span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
 
-        <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4 text-[13px]">
+          <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4 text-[13px]">
           {tab === "opencode" ? (
             <>
               {opencodeRunningCount > 0 && (
@@ -983,7 +1031,496 @@ export function MaintenanceModal({
                 </>
               )}
             </>
-          ) : (
+          ) : tab === "deepseek-harness" ? (
+            <>
+              {/* DeepSeek Harness Maintenance Tab */}
+              {!deepseekOverview.exists ? (
+                <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-400">
+                  DeepSeek Harness directory not found at{" "}
+                  <code className="font-mono">
+                    {deepseekOverview.dataDir || "~/.dsh"}
+                  </code>
+                  .
+                </div>
+              ) : (
+                <>
+                  {deepseekRunningCount > 0 && (
+                    <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                          <div>
+                            <div className="font-semibold">
+                              DeepSeek Harness is running ({deepseekRunningCount}{" "}
+                              process{deepseekRunningCount > 1 ? "es" : ""})
+                            </div>
+                            <p className="mt-0.5 text-xs leading-relaxed text-amber-800/85 dark:text-amber-200/80">
+                              Close <code className="font-mono">dsh</code>{" "}
+                              before pruning session files or rewriting{" "}
+                              <code className="font-mono">workspace.json</code>.
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={onRecheckProcesses}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-300 bg-amber-100 px-2 py-1 text-xs font-medium text-amber-900 transition hover:bg-amber-200/80 dark:border-amber-500/40 dark:bg-amber-500/20 dark:text-amber-200 dark:hover:bg-amber-500/30"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          Re-check
+                        </button>
+                      </div>
+                      <label className="mt-2.5 flex cursor-pointer items-center gap-2 text-xs text-amber-900 dark:text-amber-100">
+                        <input
+                          type="checkbox"
+                          checked={forceWhileRunning}
+                          onChange={(e) =>
+                            setForceWhileRunning(e.target.checked)
+                          }
+                          className="accent-amber-500"
+                        />
+                        Allow maintenance while DeepSeek Harness is running (not
+                        recommended)
+                      </label>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200">
+                    <span className="inline-flex items-center gap-2">
+                      <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span>
+                        <code className="font-mono">.credentials.yaml</code>,{" "}
+                        <code className="font-mono">skills/</code>,{" "}
+                        <code className="font-mono">plugins/</code>,{" "}
+                        <code className="font-mono">profiles/</code>, and{" "}
+                        <code className="font-mono">dsh-runtimes/</code> (
+                        {formatBytes(deepseekOverview.runtimesBytes)}) are
+                        always protected.
+                      </span>
+                    </span>
+                  </div>
+
+                  <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-300">
+                    <input
+                      type="checkbox"
+                      checked={createBackup}
+                      onChange={(e) => setCreateBackup(e.target.checked)}
+                      className="accent-emerald-500"
+                    />
+                    <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <span>
+                      Create backup in{" "}
+                      <code className="font-mono text-xs">
+                        ~/.dsh/.trajprune-backups/
+                      </code>{" "}
+                      before destructive cleanup
+                    </span>
+                  </label>
+
+                  {/* 1. Purge superseded legacy generations */}
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+                    <div className="min-w-0">
+                      <div className="inline-flex items-center gap-2 font-semibold text-zinc-900 dark:text-zinc-100">
+                        <span className="flex h-6 w-6 items-center justify-center rounded-md bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-400">
+                          <FolderArchive className="h-3.5 w-3.5" />
+                        </span>
+                        Purge Superseded Session Generations
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                        Found{" "}
+                        <span className="font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                          {deepseekOverview.legacyGenerationFileCount.toLocaleString()}
+                        </span>{" "}
+                        older generation files (~
+                        <span className="font-mono tabular-nums text-zinc-900 dark:text-zinc-200">
+                          {formatBytes(deepseekOverview.legacyGenerationBytes)}
+                        </span>
+                        ) coexisting with newer{" "}
+                        <code className="font-mono">session.v*.jsonl.zstd</code>{" "}
+                        transcripts.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        deepseekOverview.legacyGenerationFileCount === 0 ||
+                        isBusy ||
+                        deepseekBlocked
+                      }
+                      onClick={() =>
+                        onRunAction(
+                          "dsh_purge_old_generations",
+                          createBackup,
+                          forceWhileRunning
+                        )
+                      }
+                      className="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-semibold text-amber-800 transition hover:bg-amber-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25"
+                    >
+                      {busyAction === "dsh_purge_old_generations" && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      Purge Old Gens
+                    </button>
+                  </div>
+
+                  {/* 2. Purge orphaned projection caches */}
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+                    <div className="min-w-0">
+                      <div className="inline-flex items-center gap-2 font-semibold text-zinc-900 dark:text-zinc-100">
+                        <span className="flex h-6 w-6 items-center justify-center rounded-md bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-400">
+                          <History className="h-3.5 w-3.5" />
+                        </span>
+                        Purge Orphaned{" "}
+                        <code className="font-mono">session_projcache</code>
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                        Found{" "}
+                        <span className="font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                          {deepseekOverview.orphanedCacheCount.toLocaleString()}
+                        </span>{" "}
+                        orphaned cache files (~
+                        <span className="font-mono tabular-nums text-zinc-900 dark:text-zinc-200">
+                          {formatBytes(deepseekOverview.orphanedCacheBytes)}
+                        </span>
+                        ) plus stale keys in legacy{" "}
+                        <code className="font-mono">session_projcache.json</code>.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        deepseekOverview.orphanedCacheCount === 0 ||
+                        isBusy ||
+                        deepseekBlocked
+                      }
+                      onClick={() =>
+                        onRunAction(
+                          "dsh_purge_orphaned_cache",
+                          createBackup,
+                          forceWhileRunning
+                        )
+                      }
+                      className="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 text-xs font-semibold text-sky-800 transition hover:bg-sky-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/25"
+                    >
+                      {busyAction === "dsh_purge_orphaned_cache" && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      Purge Caches
+                    </button>
+                  </div>
+
+                  {/* 3. Purge empty workspaces */}
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+                    <div className="min-w-0">
+                      <div className="inline-flex items-center gap-2 font-semibold text-zinc-900 dark:text-zinc-100">
+                        <span className="flex h-6 w-6 items-center justify-center rounded-md bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                          <FolderX className="h-3.5 w-3.5" />
+                        </span>
+                        Clean Empty Workspaces &amp; Stale IDs
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                        Found{" "}
+                        <span className="font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                          {deepseekOverview.emptyWorkspaceCount.toLocaleString()}
+                        </span>{" "}
+                        empty workspace directories or stale entries in{" "}
+                        <code className="font-mono">workspace.json</code>.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        deepseekOverview.emptyWorkspaceCount === 0 ||
+                        isBusy ||
+                        deepseekBlocked
+                      }
+                      onClick={() =>
+                        onRunAction(
+                          "dsh_purge_empty_workspaces",
+                          createBackup,
+                          forceWhileRunning
+                        )
+                      }
+                      className="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                    >
+                      {busyAction === "dsh_purge_empty_workspaces" && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      Clean Workspaces
+                    </button>
+                  </div>
+
+                  <BackupsSection
+                    backups={deepseekOverview.backups}
+                    agent="deepseek-harness"
+                    isBusy={isBusy}
+                    backupsBusy={backupsBusy}
+                    onDeleteBackups={onDeleteBackups}
+                  />
+                </>
+              )}
+            </>
+          ) : tab === "cursor" ? (
+            <>
+              {/* Cursor / Grok Build Maintenance Tab */}
+              {!cursorOverview.exists ? (
+                <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-400">
+                  No Cursor IDE, Cursor CLI, or Grok Build storage detected.
+                </div>
+              ) : (
+                <>
+                  {cursorRunningCount > 0 && (
+                    <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                          <div>
+                            <div className="font-semibold">
+                              Cursor / Grok Build is running ({cursorRunningCount}{" "}
+                              process{cursorRunningCount > 1 ? "es" : ""})
+                            </div>
+                            <p className="mt-0.5 text-xs leading-relaxed text-amber-800/85 dark:text-amber-200/80">
+                              Close Cursor / Grok Build before running SQLite
+                              VACUUM or purging empty drafts. Clearing logs and
+                              media caches is always safe.
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={onRecheckProcesses}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-300 bg-amber-100 px-2 py-1 text-xs font-medium text-amber-900 transition hover:bg-amber-200/80 dark:border-amber-500/40 dark:bg-amber-500/20 dark:text-amber-200 dark:hover:bg-amber-500/30"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          Re-check
+                        </button>
+                      </div>
+                      <label className="mt-2.5 flex cursor-pointer items-center gap-2 text-xs text-amber-900 dark:text-amber-100">
+                        <input
+                          type="checkbox"
+                          checked={forceWhileRunning}
+                          onChange={(e) =>
+                            setForceWhileRunning(e.target.checked)
+                          }
+                          className="accent-amber-500"
+                        />
+                        Allow SQLite maintenance while Cursor / Grok Build is
+                        running (not recommended)
+                      </label>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200">
+                    <span className="inline-flex items-center gap-2">
+                      <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span>
+                        <code className="font-mono">settings.json</code>,{" "}
+                        <code className="font-mono">extensions/</code>,{" "}
+                        <code className="font-mono">skills-cursor/</code>,{" "}
+                        <code className="font-mono">byok.json</code>, and{" "}
+                        <code className="font-mono">empty-state-draft</code> are
+                        always protected.
+                      </span>
+                    </span>
+                  </div>
+
+                  <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-300">
+                    <input
+                      type="checkbox"
+                      checked={createBackup}
+                      onChange={(e) => setCreateBackup(e.target.checked)}
+                      className="accent-emerald-500"
+                    />
+                    <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <span>
+                      Create backup in{" "}
+                      <code className="font-mono text-xs">
+                        .trajprune-backups/
+                      </code>{" "}
+                      before destructive cleanup
+                    </span>
+                  </label>
+
+                  {/* 1. Vacuum Cursor / Grok SQLite DBs */}
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+                    <div className="min-w-0">
+                      <div className="inline-flex items-center gap-2 font-semibold text-zinc-900 dark:text-zinc-100">
+                        <span className="flex h-6 w-6 items-center justify-center rounded-md bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-400">
+                          <Database className="h-3.5 w-3.5" />
+                        </span>
+                        Compact Cursor &amp; Grok SQLite Databases (VACUUM)
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                        <code className="font-mono">state.vscdb</code> (
+                        <span className="font-mono tabular-nums text-zinc-900 dark:text-zinc-200">
+                          {formatBytes(cursorOverview.vscdbBytes)}
+                        </span>
+                        , freelist{" "}
+                        <span className="font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                          {formatBytes(cursorOverview.vscdbFreelistBytes)}
+                        </span>
+                        ), <code className="font-mono">conversation-search.db</code>
+                        , and Grok <code className="font-mono">data.sqlite</code>.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        (!cursorOverview.vscdbExists &&
+                          !cursorOverview.grokExists) ||
+                        isBusy ||
+                        cursorSqliteBlocked
+                      }
+                      onClick={() =>
+                        onRunAction(
+                          "cursor_vacuum_dbs",
+                          createBackup,
+                          forceWhileRunning
+                        )
+                      }
+                      className="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border border-violet-300 bg-violet-50 px-3 text-xs font-semibold text-violet-800 transition hover:bg-violet-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-200 dark:hover:bg-violet-500/25"
+                    >
+                      {busyAction === "cursor_vacuum_dbs" && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      Run VACUUM
+                    </button>
+                  </div>
+
+                  {/* 2. Purge empty composer drafts */}
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+                    <div className="min-w-0">
+                      <div className="inline-flex items-center gap-2 font-semibold text-zinc-900 dark:text-zinc-100">
+                        <span className="flex h-6 w-6 items-center justify-center rounded-md bg-purple-100 text-purple-700 dark:bg-purple-500/15 dark:text-purple-400">
+                          <FileText className="h-3.5 w-3.5" />
+                        </span>
+                        Purge Empty Cursor Composer Drafts
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                        Found{" "}
+                        <span className="font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                          {cursorOverview.emptyDraftCount.toLocaleString()}
+                        </span>{" "}
+                        untitled zero-message drafts inside{" "}
+                        <code className="font-mono">state.vscdb</code>.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        cursorOverview.emptyDraftCount === 0 ||
+                        isBusy ||
+                        cursorSqliteBlocked
+                      }
+                      onClick={() =>
+                        onRunAction(
+                          "cursor_purge_empty_drafts",
+                          createBackup,
+                          forceWhileRunning
+                        )
+                      }
+                      className="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border border-purple-300 bg-purple-50 px-3 text-xs font-semibold text-purple-800 transition hover:bg-purple-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 dark:border-purple-500/40 dark:bg-purple-500/15 dark:text-purple-200 dark:hover:bg-purple-500/25"
+                    >
+                      {busyAction === "cursor_purge_empty_drafts" && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      Purge Drafts
+                    </button>
+                  </div>
+
+                  {/* 3. Purge orphaned transcripts & AgentStores */}
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+                    <div className="min-w-0">
+                      <div className="inline-flex items-center gap-2 font-semibold text-zinc-900 dark:text-zinc-100">
+                        <span className="flex h-6 w-6 items-center justify-center rounded-md bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-400">
+                          <FolderX className="h-3.5 w-3.5" />
+                        </span>
+                        Purge Orphaned Transcripts &amp; AgentStores
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                        Found{" "}
+                        <span className="font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                          {cursorOverview.orphanedTranscriptCount.toLocaleString()}
+                        </span>{" "}
+                        unreferenced{" "}
+                        <code className="font-mono">agent-transcripts/</code> or{" "}
+                        <code className="font-mono">cursor_agent_stores/</code>{" "}
+                        folders (~
+                        <span className="font-mono tabular-nums text-zinc-900 dark:text-zinc-200">
+                          {formatBytes(cursorOverview.orphanedTranscriptBytes)}
+                        </span>
+                        ).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        cursorOverview.orphanedTranscriptCount === 0 || isBusy
+                      }
+                      onClick={() =>
+                        onRunAction(
+                          "cursor_purge_orphaned_transcripts",
+                          createBackup
+                        )
+                      }
+                      className="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-semibold text-amber-800 transition hover:bg-amber-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25"
+                    >
+                      {busyAction === "cursor_purge_orphaned_transcripts" && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      Purge Orphans
+                    </button>
+                  </div>
+
+                  {/* 4. Clear logs & molten media cache */}
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+                    <div className="min-w-0">
+                      <div className="inline-flex items-center gap-2 font-semibold text-zinc-900 dark:text-zinc-100">
+                        <span className="flex h-6 w-6 items-center justify-center rounded-md bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                          <Sparkles className="h-3.5 w-3.5" />
+                        </span>
+                        Clear Logs &amp; Molten Media Cache
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                        <code className="font-mono">daemon.log</code> (
+                        {formatBytes(cursorOverview.auxCacheBytes.grokLogs)}),{" "}
+                        Cursor <code className="font-mono">logs/</code> (
+                        {formatBytes(cursorOverview.auxCacheBytes.cursorLogs)}),{" "}
+                        <code className="font-mono">molten/media-cache/</code> (
+                        {formatBytes(
+                          cursorOverview.auxCacheBytes.moltenMediaCache
+                        )}
+                        ).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        cursorOverview.auxCacheBytes.total === 0 || isBusy
+                      }
+                      onClick={() =>
+                        onRunAction("cursor_purge_aux_caches", false)
+                      }
+                      className="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                    >
+                      {busyAction === "cursor_purge_aux_caches" && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      Clear Caches
+                    </button>
+                  </div>
+
+                  <BackupsSection
+                    backups={cursorOverview.backups}
+                    agent="cursor"
+                    isBusy={isBusy}
+                    backupsBusy={backupsBusy}
+                    onDeleteBackups={onDeleteBackups}
+                  />
+                </>
+              )}
+            </>
+          ) : tab === "claude-code" ? (
             <>
               {/* Claude Code Maintenance Tab */}
               {!claudeOverview.exists ? (
@@ -1249,7 +1786,277 @@ export function MaintenanceModal({
                 </>
               )}
             </>
+          ) : (
+            <>
+              {/* Antigravity Maintenance Tab */}
+              {!antigravityOverview.exists ? (
+                <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-400">
+                  Antigravity directory not found at{" "}
+                  <code className="font-mono">
+                    {antigravityOverview.dataDir || "~/.gemini/antigravity"}
+                  </code>
+                  .
+                </div>
+              ) : (
+                <>
+                  {agyRunningCount > 0 && (
+                    <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                          <div>
+                            <div className="font-semibold">
+                              Antigravity is running ({agyRunningCount} process
+                              {agyRunningCount > 1 ? "es" : ""})
+                            </div>
+                            <p className="mt-0.5 text-xs leading-relaxed text-amber-800/85 dark:text-amber-200/80">
+                              Close Antigravity before running SQLite VACUUM on{" "}
+                              <code className="font-mono">
+                                conversation_summaries.db
+                              </code>
+                              . Pruning idle step logs, orphans, and caches is
+                              always safe (active chats are skipped automatically).
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={onRecheckProcesses}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-300 bg-amber-100 px-2 py-1 text-xs font-medium text-amber-900 transition hover:bg-amber-200/80 dark:border-amber-500/40 dark:bg-amber-500/20 dark:text-amber-200 dark:hover:bg-amber-500/30"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          Re-check
+                        </button>
+                      </div>
+                      <label className="mt-2.5 flex cursor-pointer items-center gap-2 text-xs text-amber-900 dark:text-amber-100">
+                        <input
+                          type="checkbox"
+                          checked={forceWhileRunning}
+                          onChange={(e) =>
+                            setForceWhileRunning(e.target.checked)
+                          }
+                          className="accent-amber-500"
+                        />
+                        Allow SQLite VACUUM while Antigravity is running (not
+                        recommended)
+                      </label>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200">
+                    <span className="inline-flex items-center gap-2">
+                      <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span>
+                        <code className="font-mono">builtin/</code>,{" "}
+                        <code className="font-mono">bin/</code>,{" "}
+                        <code className="font-mono">mcp/</code>,{" "}
+                        <code className="font-mono">plugin_data/</code>,{" "}
+                        <code className="font-mono">installation_id</code>, and
+                        live active conversations are always protected.
+                      </span>
+                    </span>
+                    {antigravityOverview.activeSessionIds.length > 0 && (
+                      <span className="shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300">
+                        {antigravityOverview.activeSessionIds.length} live
+                      </span>
+                    )}
+                  </div>
+
+                  <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-300">
+                    <input
+                      type="checkbox"
+                      checked={createBackup}
+                      onChange={(e) => setCreateBackup(e.target.checked)}
+                      className="accent-emerald-500"
+                    />
+                    <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <span>
+                      Create backup in{" "}
+                      <code className="font-mono text-xs">
+                        ~/.gemini/antigravity/.trajprune-backups/
+                      </code>{" "}
+                      before destructive cleanup
+                    </span>
+                  </label>
+
+                  {/* 1. Prune idle step/task output logs */}
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+                    <div className="min-w-0">
+                      <div className="inline-flex items-center gap-2 font-semibold text-zinc-900 dark:text-zinc-100">
+                        <span className="flex h-6 w-6 items-center justify-center rounded-md bg-teal-100 text-teal-700 dark:bg-teal-500/15 dark:text-teal-400">
+                          <Scissors className="h-3.5 w-3.5" />
+                        </span>
+                        Prune Idle Step &amp; Task Output Caches
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                        Reclaims{" "}
+                        <span className="font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                          {formatBytes(antigravityOverview.stepLogsBytes)}
+                        </span>{" "}
+                        from <code className="font-mono">.system_generated/steps/</code>{" "}
+                        &amp; <code className="font-mono">tasks/</code> on idle
+                        conversations while keeping trajectory DBs,{" "}
+                        <code className="font-mono">transcript.jsonl</code>,{" "}
+                        <code className="font-mono">scratch/</code>, and artifacts.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        antigravityOverview.stepLogsBytes === 0 || isBusy
+                      }
+                      onClick={() =>
+                        onRunAction("agy_purge_step_logs", createBackup)
+                      }
+                      className="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border border-teal-300 bg-teal-50 px-3 text-xs font-semibold text-teal-800 transition hover:bg-teal-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 dark:border-teal-500/40 dark:bg-teal-500/15 dark:text-teal-200 dark:hover:bg-teal-500/25"
+                    >
+                      {busyAction === "agy_purge_step_logs" && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      Prune Step Logs
+                    </button>
+                  </div>
+
+                  {/* 2. Vacuum conversation_summaries.db */}
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+                    <div className="min-w-0">
+                      <div className="inline-flex items-center gap-2 font-semibold text-zinc-900 dark:text-zinc-100">
+                        <span className="flex h-6 w-6 items-center justify-center rounded-md bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400">
+                          <Database className="h-3.5 w-3.5" />
+                        </span>
+                        Compact{" "}
+                        <code className="font-mono">
+                          conversation_summaries.db
+                        </code>
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                        Index size{" "}
+                        <span className="font-mono tabular-nums text-zinc-900 dark:text-zinc-200">
+                          {formatBytes(antigravityOverview.summariesDbBytes)}
+                        </span>{" "}
+                        · freelist{" "}
+                        <span className="font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                          {formatBytes(
+                            antigravityOverview.summariesDbFreelistBytes
+                          )}
+                        </span>
+                        .
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        antigravityOverview.summariesDbBytes === 0 ||
+                        isBusy ||
+                        agySqliteBlocked
+                      }
+                      onClick={() =>
+                        onRunAction(
+                          "agy_vacuum_db",
+                          createBackup,
+                          forceWhileRunning
+                        )
+                      }
+                      className="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/25"
+                    >
+                      {busyAction === "agy_vacuum_db" && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      Run VACUUM
+                    </button>
+                  </div>
+
+                  {/* 3. Purge orphaned brain/annotations/presence */}
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+                    <div className="min-w-0">
+                      <div className="inline-flex items-center gap-2 font-semibold text-zinc-900 dark:text-zinc-100">
+                        <span className="flex h-6 w-6 items-center justify-center rounded-md bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-400">
+                          <FolderX className="h-3.5 w-3.5" />
+                        </span>
+                        Purge Orphaned Brain &amp; Annotations
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                        Found{" "}
+                        <span className="font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                          {antigravityOverview.orphanedBrainCount}
+                        </span>{" "}
+                        unreferenced <code className="font-mono">brain/</code>,{" "}
+                        <code className="font-mono">annotations/</code>, or{" "}
+                        <code className="font-mono">presence/</code> items (~
+                        <span className="font-mono tabular-nums text-zinc-900 dark:text-zinc-200">
+                          {formatBytes(antigravityOverview.orphanedBrainBytes)}
+                        </span>
+                        ).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        antigravityOverview.orphanedBrainCount === 0 || isBusy
+                      }
+                      onClick={() =>
+                        onRunAction("agy_purge_orphaned_brain", createBackup)
+                      }
+                      className="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-semibold text-amber-800 transition hover:bg-amber-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25"
+                    >
+                      {busyAction === "agy_purge_orphaned_brain" && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      Purge Orphans
+                    </button>
+                  </div>
+
+                  {/* 4. Clear logs, cache, crashes & tempmediaStorage */}
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+                    <div className="min-w-0">
+                      <div className="inline-flex items-center gap-2 font-semibold text-zinc-900 dark:text-zinc-100">
+                        <span className="flex h-6 w-6 items-center justify-center rounded-md bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                          <Sparkles className="h-3.5 w-3.5" />
+                        </span>
+                        Clear Logs, Cache &amp; Temp Media
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                        <code className="font-mono">log/</code> (
+                        {formatBytes(antigravityOverview.auxCacheBytes.logs)}),{" "}
+                        <code className="font-mono">cache/</code> (
+                        {formatBytes(antigravityOverview.auxCacheBytes.cache)}),{" "}
+                        <code className="font-mono">crashes/</code> (
+                        {formatBytes(antigravityOverview.auxCacheBytes.crashes)}
+                        ),{" "}
+                        <code className="font-mono">tempmediaStorage/</code> (
+                        {formatBytes(
+                          antigravityOverview.auxCacheBytes.tempMedia
+                        )}
+                        ).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        antigravityOverview.auxCacheBytes.total === 0 || isBusy
+                      }
+                      onClick={() => onRunAction("agy_purge_aux_caches", false)}
+                      className="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                    >
+                      {busyAction === "agy_purge_aux_caches" && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      Clear Caches
+                    </button>
+                  </div>
+
+                  <BackupsSection
+                    backups={antigravityOverview.backups}
+                    agent="antigravity"
+                    isBusy={isBusy}
+                    backupsBusy={backupsBusy}
+                    onDeleteBackups={onDeleteBackups}
+                  />
+                </>
+              )}
+            </>
           )}
+          </div>
         </div>
       </div>
     </div>

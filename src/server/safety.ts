@@ -46,6 +46,60 @@ export function resolveDefaultCodexDir(): string {
   return path.join(os.homedir(), ".codex");
 }
 
+export function resolveDefaultDeepSeekDir(): string {
+  const custom = process.env.DSH_HOME || process.env.DEEPSEEK_HARNESS_HOME;
+  if (custom && custom.trim().length > 0) {
+    return expandUserPath(custom);
+  }
+  return path.join(os.homedir(), ".dsh");
+}
+
+export function resolveDefaultCursorDir(): string {
+  const custom = process.env.CURSOR_PROJECTS_DIR
+    ? path.dirname(expandUserPath(process.env.CURSOR_PROJECTS_DIR))
+    : process.env.CURSOR_HOME;
+  if (custom && custom.trim().length > 0) {
+    return expandUserPath(custom);
+  }
+  return path.join(os.homedir(), ".cursor");
+}
+
+export function resolveDefaultCursorAppDir(): string {
+  if (process.env.CURSOR_USER_DATA_DIR?.trim()) {
+    const u = expandUserPath(process.env.CURSOR_USER_DATA_DIR);
+    return path.basename(u) === "User" ? path.dirname(u) : u;
+  }
+  if (process.platform === "darwin") {
+    return path.join(os.homedir(), "Library", "Application Support", "Cursor");
+  }
+  if (process.platform === "win32") {
+    const appData =
+      process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
+    return path.join(appData, "Cursor");
+  }
+  const xdg = process.env.XDG_CONFIG_HOME;
+  if (xdg && xdg.trim().length > 0) {
+    return path.join(xdg.trim(), "Cursor");
+  }
+  return path.join(os.homedir(), ".config", "Cursor");
+}
+
+export function resolveDefaultGrokDir(): string {
+  const custom = process.env.GROK_HOME;
+  if (custom && custom.trim().length > 0) {
+    return expandUserPath(custom);
+  }
+  return path.join(os.homedir(), ".grok");
+}
+
+export function resolveDefaultAntigravityDir(): string {
+  const custom = process.env.ANTIGRAVITY_HOME || process.env.AGY_DATA_DIR;
+  if (custom && custom.trim().length > 0) {
+    return expandUserPath(custom);
+  }
+  return path.join(os.homedir(), ".gemini", "antigravity");
+}
+
 export function resolveDbPath(dataDir: string): string {
   const defaultDir = path.resolve(resolveDefaultDataDir());
   const targetDir = path.resolve(dataDir);

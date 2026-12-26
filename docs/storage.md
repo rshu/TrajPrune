@@ -1,6 +1,6 @@
 # Supported Storage Formats & Safety Boundaries
 
-TrajPrune inspects and cleans local session storage across three coding agents while preserving long-term memory, worktrees, and active sessions.
+TrajPrune inspects and cleans local session storage across six coding agents while preserving long-term memory, credentials, skills, worktrees, and active sessions.
 
 ## OpenCode (1.x & 2.x)
 
@@ -35,6 +35,42 @@ TrajPrune inspects and cleans local session storage across three coding agents w
 - **Role filtering:** separates primary **User threads**, spawned **Subagents**, and automated **Guardian review** threads.
 - **Maintenance:** `VACUUM` fragmented SQLite DBs, truncate `logs_*.sqlite`, purge orphaned `thread_history_*.sqlite` rows, purge orphaned `session_index.jsonl` / `history.jsonl` lines, clear auxiliary caches (`.tmp/`, `cache/`, `shell_snapshots/`, stale global-state temp files).
 - **Protected:** `memories/`, `memories_*.sqlite`, and `worktrees/` are never modified or recursively scanned.
+
+## DeepSeek Harness (`dsh`)
+
+- **Default directory:** `$DSH_HOME` / `$DEEPSEEK_HARNESS_HOME` or `~/.dsh` (override with `--dsh-dir`)
+- **Per-session cleanup:**
+  - `sessions/--<encoded-cwd>--/<sessionId>/` containing `session[.v1..v4].jsonl[.zstd]` (supports parent/child subagent hierarchy via `parentSession`)
+  - Fast projection caches in `storages/session_projcache/sessions/<sessionId>.json` and legacy `storages/session_projcache.json`
+  - Atomic removal of deleted session IDs from `storages/workspace.json` (`archivedSessionIds`, `pinnedSessionIds`, and per-workspace `sessionIds`)
+- **Maintenance:** purge superseded older generation files (`session.jsonl.zstd` / `session.v1–v3` coexisting alongside newer versions), purge orphaned projection cache entries, clean empty workspace folders and stale `workspace.json` entries.
+- **Protected:** `.credentials.yaml`, `skills/`, `plugins/`, `profiles/`, and `dsh-runtimes/` are never modified.
+
+## Cursor / Grok Build
+
+- **Default directories:**
+  - Grok Build daemon: `$GROK_HOME` or `~/.grok` (override with `--grok-dir`)
+  - Cursor IDE app support: `$CURSOR_USER_DATA_DIR` or platform default (`~/Library/Application Support/Cursor` on macOS, `%APPDATA%\Cursor` on Windows, `~/.config/Cursor` on Linux; override with `--cursor-app-dir`)
+  - Cursor CLI & transcripts: `$CURSOR_PROJECTS_DIR` / `$CURSOR_HOME` or `~/.cursor` (override with `--cursor-dir`)
+- **Unified backends under one agent:**
+  - **Grok Build (`cursor-grok`):** `~/.grok/agent-host-daemon/sessions/<uuid>/` (`meta.json`, `session.sqlite`), `data.sqlite` (`agentHostDaemon:execConfig:*`, `agentHostDaemon:subagentChild:*`), and `cursor_agent_stores/<uuid>/`.
+  - **Cursor IDE (`cursor-vscdb`):** `User/globalStorage/state.vscdb` (`cursorDiskKV`: `composerData:*`, `bubbleId:*`, `checkpointId:*`, `codeBlockDiff:*`, `messageRequestContext:*`, `codeBlockPartialInlineDiffFates:*`), `User/workspaceStorage/*/state.vscdb` (`composer.composerData`), `conversation-search.db`, and `agent-host-import-ledger.json` for cross-backend migration duplicate detection.
+  - **Cursor CLI (`cursor-cli`):** `~/.cursor/chats/<wsHash>/<uuid>/` (`store.db`, `meta.json`).
+  - **Shared companions:** `~/.cursor/projects/*/agent-transcripts/<uuid>/` and `AgentStores/cursor_agent_stores/<uuid>/` are only removed once no surviving copy of `<uuid>` exists in another backend.
+- **Maintenance:** `VACUUM` Cursor / Grok SQLite databases, purge empty Cursor composer drafts, purge orphaned transcripts & AgentStores, clear `daemon.log`, Cursor `logs/`, and `molten/media-cache/`.
+- **Protected:** `settings.json`, `extensions/`, `skills-cursor/`, `plugins/`, `byok.json`, `host-skills.json`, `versions/`, `empty-state-draft`, and all non-composer `ItemTable` keys (auth, settings, UI state).
+
+## Antigravity (`agy`)
+
+- **Default directory:** `$ANTIGRAVITY_HOME` / `$AGY_DATA_DIR` or `~/.gemini/antigravity` (override with `--antigravity-dir` or `--agy-dir`)
+- **Per-conversation cleanup:**
+  - Per-conversation trajectory DBs `conversations/<uuid>.db` (plus `-wal`/`-shm` or legacy `.pb`)
+  - Companion `brain/<uuid>/` workspace (`.system_generated/logs/transcript.jsonl`, `.system_generated/steps/`, `.system_generated/tasks/`, `scratch/`, `.user_uploaded/`, artifacts)
+  - Companion `annotations/<uuid>.pbtxt` (title & archive status) and `presence/<uuid>.lock`
+  - Transactional removal from `conversation_summaries.db` (`conversation_summaries`, `conversations_fts`, `conversation_parents`) with optional parent-to-subagent cascading
+- **Live-session protection:** automatically blocks modifying conversations marked `CASCADE_RUN_STATUS_RUNNING`, `not_fully_idle = 1`, matching `ANTIGRAVITY_CONVERSATION_ID`, or holding a hot SQLite WAL while `agy` is running.
+- **Maintenance:** prune idle `.system_generated/steps/` & `tasks/` caches (preserving `transcript.jsonl`, `scratch/`, and artifacts), `VACUUM` `conversation_summaries.db`, purge orphaned `brain/`/`annotations/`/`presence/` entries, and clear `log/`, `cache/`, `crashes/`, and `brain/tempmediaStorage/`.
+- **Protected:** `builtin/`, `bin/`, `lib/`, `mcp/`, `plugin_bin/`, `plugin_cli_shims/`, `plugin_data/`, `secplugins/`, `daemon/`, `installation_id`, `antigravity_state.pbtxt`, `persistent_terminals/`, and `sidecar_data/`.
 
 ## Backups & Security
 

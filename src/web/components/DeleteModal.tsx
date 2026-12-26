@@ -25,6 +25,9 @@ interface Props {
   selectedKeys: Set<string>;
   opencodeRunningProcesses: RunningProcessInfo[];
   codexRunningProcesses: RunningProcessInfo[];
+  deepseekRunningProcesses: RunningProcessInfo[];
+  cursorRunningProcesses: RunningProcessInfo[];
+  antigravityRunningProcesses: RunningProcessInfo[];
   busy: boolean;
   onRecheckProcesses: () => void;
   onConfirm: (opts: {
@@ -46,6 +49,9 @@ export function DeleteModal({
   selectedKeys,
   opencodeRunningProcesses,
   codexRunningProcesses,
+  deepseekRunningProcesses,
+  cursorRunningProcesses,
+  antigravityRunningProcesses,
   busy,
   onRecheckProcesses,
   onConfirm,
@@ -87,6 +93,11 @@ export function DeleteModal({
       "claude-jsonl": { count: 0, bytes: 0 },
       "codex-sqlite": { count: 0, bytes: 0 },
       "codex-jsonl": { count: 0, bytes: 0 },
+      "dsh-jsonl": { count: 0, bytes: 0 },
+      "cursor-grok": { count: 0, bytes: 0 },
+      "cursor-vscdb": { count: 0, bytes: 0 },
+      "cursor-cli": { count: 0, bytes: 0 },
+      "antigravity-db": { count: 0, bytes: 0 },
     };
     let totalBytes = 0;
     let totalEvents = 0;
@@ -95,6 +106,7 @@ export function DeleteModal({
     let claudeToolResultFiles = 0;
     let codexMediaBytes = 0;
     const activeClaudeSessions: SessionSummary[] = [];
+    const activeAntigravitySessions: SessionSummary[] = [];
     const expandedSessions: SessionSummary[] = [];
 
     for (const k of expanded) {
@@ -117,6 +129,8 @@ export function DeleteModal({
         if (s.isActive) activeClaudeSessions.push(s);
       } else if (s.agent === "codex") {
         codexMediaBytes += s.bytes.visualizations ?? 0;
+      } else if (s.agent === "antigravity" && s.isActive) {
+        activeAntigravitySessions.push(s);
       }
     }
 
@@ -126,8 +140,21 @@ export function DeleteModal({
     const hasClaude = bySource["claude-jsonl"].count > 0;
     const hasCodexSqlite = bySource["codex-sqlite"].count > 0;
     const hasCodex = hasCodexSqlite || bySource["codex-jsonl"].count > 0;
+    const hasDsh = bySource["dsh-jsonl"].count > 0;
+    const hasCursorVscdb = bySource["cursor-vscdb"].count > 0;
+    const hasCursor =
+      bySource["cursor-grok"].count > 0 ||
+      hasCursorVscdb ||
+      bySource["cursor-cli"].count > 0;
+    const hasAntigravity = bySource["antigravity-db"].count > 0;
     const canPruneBloatOnly =
-      hasClaude && !hasOpencode && !hasCodex && claudeBloatBytes > 0;
+      hasClaude &&
+      !hasOpencode &&
+      !hasCodex &&
+      !hasDsh &&
+      !hasCursor &&
+      !hasAntigravity &&
+      claudeBloatBytes > 0;
 
     const affectedProjects = groupSessionsByProject(expandedSessions).sort(
       (a, b) => b.totalBytes - a.totalBytes
@@ -144,12 +171,17 @@ export function DeleteModal({
       hasClaude,
       hasCodexSqlite,
       hasCodex,
+      hasDsh,
+      hasCursorVscdb,
+      hasCursor,
+      hasAntigravity,
       codexMediaBytes,
       canPruneBloatOnly,
       claudeBloatBytes,
       claudeSubagentFiles,
       claudeToolResultFiles,
       activeClaudeSessions,
+      activeAntigravitySessions,
       affectedProjects,
     };
   }, [allSessions, selectedKeys, includeChildren, mode, cleanVisualizations]);
@@ -190,8 +222,21 @@ export function DeleteModal({
   const activeClaudeRisk = plan.activeClaudeSessions.length > 0;
   const codexProcessRisk =
     plan.hasCodexSqlite && codexRunningProcesses.length > 0;
+  const deepseekProcessRisk =
+    plan.hasDsh && deepseekRunningProcesses.length > 0;
+  const cursorProcessRisk =
+    plan.hasCursor && cursorRunningProcesses.length > 0;
+  const antigravityProcessRisk =
+    plan.hasAntigravity && antigravityRunningProcesses.length > 0;
+  const activeAntigravityRisk = plan.activeAntigravitySessions.length > 0;
   const blockedByProcess =
-    (opencodeProcessRisk || activeClaudeRisk || codexProcessRisk) &&
+    (opencodeProcessRisk ||
+      activeClaudeRisk ||
+      codexProcessRisk ||
+      deepseekProcessRisk ||
+      cursorProcessRisk ||
+      antigravityProcessRisk ||
+      activeAntigravityRisk) &&
     !forceWhileRunning;
 
   const isPruneMode = mode === "prune_bloat";
@@ -314,7 +359,13 @@ export function DeleteModal({
           )}
 
           {/* Scoped running process / active session warning */}
-          {(opencodeProcessRisk || activeClaudeRisk || codexProcessRisk) && (
+          {(opencodeProcessRisk ||
+            activeClaudeRisk ||
+            codexProcessRisk ||
+            deepseekProcessRisk ||
+            cursorProcessRisk ||
+            antigravityProcessRisk ||
+            activeAntigravityRisk) && (
             <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-start gap-2">
@@ -342,6 +393,58 @@ export function DeleteModal({
                           Close Codex app-server / CLI before modifying{" "}
                           <code className="font-mono">state_*.sqlite</code> to
                           avoid SQLite locks.
+                        </p>
+                      </div>
+                    )}
+                    {deepseekProcessRisk && (
+                      <div>
+                        <div className="font-semibold">
+                          DeepSeek Harness is running (
+                          {deepseekRunningProcesses.length} process
+                          {deepseekRunningProcesses.length > 1 ? "es" : ""})
+                        </div>
+                        <p className="mt-0.5 text-xs leading-relaxed text-amber-800/85 dark:text-amber-200/80">
+                          Close <code className="font-mono">dsh</code> before
+                          modifying sessions or{" "}
+                          <code className="font-mono">workspace.json</code>.
+                        </p>
+                      </div>
+                    )}
+                    {cursorProcessRisk && (
+                      <div>
+                        <div className="font-semibold">
+                          Cursor / Grok Build is running (
+                          {cursorRunningProcesses.length} process
+                          {cursorRunningProcesses.length > 1 ? "es" : ""})
+                        </div>
+                        <p className="mt-0.5 text-xs leading-relaxed text-amber-800/85 dark:text-amber-200/80">
+                          Close Cursor / Grok Build before modifying{" "}
+                          <code className="font-mono">state.vscdb</code> or
+                          daemon SQLite files.
+                        </p>
+                      </div>
+                    )}
+                    {(antigravityProcessRisk || activeAntigravityRisk) && (
+                      <div>
+                        <div className="font-semibold">
+                          {activeAntigravityRisk
+                            ? `${plan.activeAntigravitySessions.length} selected Antigravity conversation${
+                                plan.activeAntigravitySessions.length > 1
+                                  ? "s are"
+                                  : " is"
+                              } currently active`
+                            : `Antigravity is running (${antigravityRunningProcesses.length} process${
+                                antigravityRunningProcesses.length > 1
+                                  ? "es"
+                                  : ""
+                              })`}
+                        </div>
+                        <p className="mt-0.5 text-xs leading-relaxed text-amber-800/85 dark:text-amber-200/80">
+                          Close or pause Antigravity before modifying{" "}
+                          <code className="font-mono">
+                            conversation_summaries.db
+                          </code>{" "}
+                          and active trajectories.
                         </p>
                       </div>
                     )}
@@ -416,6 +519,11 @@ export function DeleteModal({
                   "claude-jsonl",
                   "codex-sqlite",
                   "codex-jsonl",
+                  "dsh-jsonl",
+                  "cursor-grok",
+                  "cursor-vscdb",
+                  "cursor-cli",
+                  "antigravity-db",
                 ] as StorageSource[]
               ).map((src) => {
                 const row = plan.bySource[src];
@@ -464,7 +572,12 @@ export function DeleteModal({
 
           {/* Options */}
           <div className="space-y-3">
-            {(plan.hasOpencode || plan.hasCodex) && !isPruneMode && (
+            {(plan.hasOpencode ||
+              plan.hasCodex ||
+              plan.hasDsh ||
+              plan.hasCursor ||
+              plan.hasAntigravity) &&
+              !isPruneMode && (
               <label className="flex cursor-pointer items-start gap-2.5">
                 <input
                   type="checkbox"
@@ -558,7 +671,11 @@ export function DeleteModal({
               </div>
             </label>
 
-            {(plan.hasOpencodeSqlite || plan.hasCodexSqlite) && !isPruneMode && (
+            {(plan.hasOpencodeSqlite ||
+              plan.hasCodexSqlite ||
+              plan.hasCursorVscdb ||
+              plan.hasAntigravity) &&
+              !isPruneMode && (
               <label className="flex cursor-pointer items-start gap-2.5">
                 <input
                   type="checkbox"
@@ -575,6 +692,38 @@ export function DeleteModal({
                   </div>
                 </div>
               </label>
+            )}
+
+            {(plan.hasDsh || plan.hasCursor || plan.hasAntigravity) &&
+              !isPruneMode && (
+              <div className="rounded-lg border border-emerald-200/80 bg-emerald-50/70 px-3 py-2 text-[11px] leading-relaxed text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200">
+                {plan.hasDsh && (
+                  <div>
+                    DeepSeek protected:{" "}
+                    <code className="font-mono">.credentials.yaml</code>,{" "}
+                    <code className="font-mono">skills/</code>,{" "}
+                    <code className="font-mono">dsh-runtimes/</code>.
+                  </div>
+                )}
+                {plan.hasCursor && (
+                  <div>
+                    Cursor / Grok protected:{" "}
+                    <code className="font-mono">settings.json</code>,{" "}
+                    <code className="font-mono">extensions/</code>,{" "}
+                    <code className="font-mono">byok.json</code>, and shared
+                    transcripts while another backend copy exists.
+                  </div>
+                )}
+                {plan.hasAntigravity && (
+                  <div>
+                    Antigravity protected:{" "}
+                    <code className="font-mono">builtin/</code>,{" "}
+                    <code className="font-mono">mcp/</code>,{" "}
+                    <code className="font-mono">plugin_data/</code>,{" "}
+                    <code className="font-mono">installation_id</code>.
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </div>

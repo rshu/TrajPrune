@@ -26,6 +26,7 @@ import {
   type SelectionState,
 } from "../../shared/selection.js";
 import type { AgentId, DeleteMode } from "../../shared/types.js";
+import { AGENT_META } from "../utils/agents.js";
 import {
   formatBytes,
   formatDateTime,
@@ -45,25 +46,11 @@ interface Props {
 }
 
 function agentPillClass(agent: AgentId): string {
-  switch (agent) {
-    case "opencode":
-      return "border-emerald-300/80 bg-emerald-50 text-emerald-700 dark:border-emerald-500/35 dark:bg-emerald-500/10 dark:text-emerald-300";
-    case "claude-code":
-      return "border-orange-300/80 bg-orange-50 text-orange-700 dark:border-orange-500/35 dark:bg-orange-500/10 dark:text-orange-300";
-    case "codex":
-      return "border-indigo-300/80 bg-indigo-50 text-indigo-700 dark:border-indigo-500/35 dark:bg-indigo-500/10 dark:text-indigo-300";
-  }
+  return AGENT_META[agent].pillClass;
 }
 
 function agentShortLabel(agent: AgentId): string {
-  switch (agent) {
-    case "opencode":
-      return "OpenCode";
-    case "claude-code":
-      return "Claude";
-    case "codex":
-      return "Codex";
-  }
+  return AGENT_META[agent].shortLabel;
 }
 
 export function ProjectsTable({

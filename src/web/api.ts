@@ -20,6 +20,16 @@ export interface BootstrapInfo {
   defaultClaudeDir: string;
   codexDir: string;
   defaultCodexDir: string;
+  dshDir: string;
+  defaultDshDir: string;
+  cursorDir: string;
+  defaultCursorDir: string;
+  cursorAppDir: string;
+  defaultCursorAppDir: string;
+  grokDir: string;
+  defaultGrokDir: string;
+  antigravityDir: string;
+  defaultAntigravityDir: string;
   initialProject?: string | null;
   demoMode: boolean;
 }
@@ -28,6 +38,11 @@ export interface DirParams {
   opencodeDir?: string;
   claudeDir?: string;
   codexDir?: string;
+  dshDir?: string;
+  cursorDir?: string;
+  cursorAppDir?: string;
+  grokDir?: string;
+  antigravityDir?: string;
 }
 
 export interface ProcessesResponse {
@@ -35,6 +50,9 @@ export interface ProcessesResponse {
   opencodeProcesses: RunningProcessInfo[];
   claudeProcesses: RunningProcessInfo[];
   codexProcesses: RunningProcessInfo[];
+  deepseekProcesses: RunningProcessInfo[];
+  cursorProcesses: RunningProcessInfo[];
+  antigravityProcesses: RunningProcessInfo[];
   activeClaudeSessionIds: string[];
 }
 
@@ -77,6 +95,34 @@ function appendDirParams(params: URLSearchParams, dirs?: DirParams): void {
   if (dirs?.codexDir && dirs.codexDir.trim()) {
     params.set("codexDir", dirs.codexDir.trim());
   }
+  if (dirs?.dshDir && dirs.dshDir.trim()) {
+    params.set("dshDir", dirs.dshDir.trim());
+  }
+  if (dirs?.cursorDir && dirs.cursorDir.trim()) {
+    params.set("cursorDir", dirs.cursorDir.trim());
+  }
+  if (dirs?.cursorAppDir && dirs.cursorAppDir.trim()) {
+    params.set("cursorAppDir", dirs.cursorAppDir.trim());
+  }
+  if (dirs?.grokDir && dirs.grokDir.trim()) {
+    params.set("grokDir", dirs.grokDir.trim());
+  }
+  if (dirs?.antigravityDir && dirs.antigravityDir.trim()) {
+    params.set("antigravityDir", dirs.antigravityDir.trim());
+  }
+}
+
+function dirBodyFields(dirs?: DirParams) {
+  return {
+    opencodeDir: dirs?.opencodeDir,
+    claudeDir: dirs?.claudeDir,
+    codexDir: dirs?.codexDir,
+    dshDir: dirs?.dshDir,
+    cursorDir: dirs?.cursorDir,
+    cursorAppDir: dirs?.cursorAppDir,
+    grokDir: dirs?.grokDir,
+    antigravityDir: dirs?.antigravityDir,
+  };
 }
 
 export async function fetchBootstrap(): Promise<BootstrapInfo> {
@@ -117,6 +163,9 @@ export async function fetchRunningProcesses(
   if (dirs?.claudeDir && dirs.claudeDir.trim()) {
     params.set("claudeDir", dirs.claudeDir.trim());
   }
+  if (dirs?.grokDir && dirs.grokDir.trim()) {
+    params.set("grokDir", dirs.grokDir.trim());
+  }
   const qs = params.toString();
   const res = await fetch(`/api/processes${qs ? `?${qs}` : ""}`);
   return handleJson<ProcessesResponse>(res);
@@ -135,9 +184,7 @@ export async function postDeleteSessions(
     },
     body: JSON.stringify({
       ...req,
-      opencodeDir: dirs?.opencodeDir,
-      claudeDir: dirs?.claudeDir,
-      codexDir: dirs?.codexDir,
+      ...dirBodyFields(dirs),
     }),
   });
   return handleJson<DeleteResult>(res);
@@ -156,9 +203,7 @@ export async function postMaintenance(
     },
     body: JSON.stringify({
       ...req,
-      opencodeDir: dirs?.opencodeDir,
-      claudeDir: dirs?.claudeDir,
-      codexDir: dirs?.codexDir,
+      ...dirBodyFields(dirs),
     }),
   });
   return handleJson<MaintenanceResult>(res);
@@ -177,9 +222,7 @@ export async function postDeleteBackups(
     },
     body: JSON.stringify({
       ...req,
-      opencodeDir: dirs?.opencodeDir,
-      claudeDir: dirs?.claudeDir,
-      codexDir: dirs?.codexDir,
+      ...dirBodyFields(dirs),
     }),
   });
   return handleJson<DeleteBackupsResult>(res);

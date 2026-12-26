@@ -4,22 +4,35 @@ import os from "node:os";
 import path from "node:path";
 import pkg from "../../package.json" with { type: "json" };
 import {
+  createAntigravityDemoFixture,
   createClaudeDemoFixture,
   createCodexDemoFixture,
+  createCursorDemoFixture,
+  createDeepSeekDemoFixture,
   createDemoFixture,
 } from "./fixtures.js";
 import { startServer } from "./index.js";
 import {
   expandUserPath,
+  resolveDefaultAntigravityDir,
   resolveDefaultClaudeDir,
   resolveDefaultCodexDir,
+  resolveDefaultCursorAppDir,
+  resolveDefaultCursorDir,
   resolveDefaultDataDir,
+  resolveDefaultDeepSeekDir,
+  resolveDefaultGrokDir,
 } from "./safety.js";
 
 interface CliArgs {
   opencodeDir?: string;
   claudeDir?: string;
   codexDir?: string;
+  dshDir?: string;
+  cursorDir?: string;
+  cursorAppDir?: string;
+  grokDir?: string;
+  antigravityDir?: string;
   project?: string;
   port: number;
   open: boolean;
@@ -61,6 +74,28 @@ function parseArgs(argv: string[]): CliArgs {
       parsed.codexDir = argv[++i];
     } else if (arg.startsWith("--codex-dir=")) {
       parsed.codexDir = arg.slice("--codex-dir=".length);
+    } else if (arg === "--dsh-dir") {
+      parsed.dshDir = argv[++i];
+    } else if (arg.startsWith("--dsh-dir=")) {
+      parsed.dshDir = arg.slice("--dsh-dir=".length);
+    } else if (arg === "--cursor-dir") {
+      parsed.cursorDir = argv[++i];
+    } else if (arg.startsWith("--cursor-dir=")) {
+      parsed.cursorDir = arg.slice("--cursor-dir=".length);
+    } else if (arg === "--cursor-app-dir") {
+      parsed.cursorAppDir = argv[++i];
+    } else if (arg.startsWith("--cursor-app-dir=")) {
+      parsed.cursorAppDir = arg.slice("--cursor-app-dir=".length);
+    } else if (arg === "--grok-dir") {
+      parsed.grokDir = argv[++i];
+    } else if (arg.startsWith("--grok-dir=")) {
+      parsed.grokDir = arg.slice("--grok-dir=".length);
+    } else if (arg === "--antigravity-dir" || arg === "--agy-dir") {
+      parsed.antigravityDir = argv[++i];
+    } else if (arg.startsWith("--antigravity-dir=")) {
+      parsed.antigravityDir = arg.slice("--antigravity-dir=".length);
+    } else if (arg.startsWith("--agy-dir=")) {
+      parsed.antigravityDir = arg.slice("--agy-dir=".length);
     } else if (arg === "--project") {
       parsed.project = argv[++i];
     } else if (arg.startsWith("--project=")) {
@@ -77,22 +112,28 @@ function parseArgs(argv: string[]): CliArgs {
 }
 
 function printHelp(): void {
-  console.log(`trajprune — Inspect, filter, and safely prune OpenCode, Claude Code & Codex sessions
+  console.log(`trajprune — Inspect, filter, and safely prune AI coding agent sessions
+Supported agents: OpenCode, Claude Code, Codex, DeepSeek Harness, Cursor / Grok Build & Antigravity
 
 Usage:
   trajprune [options]
   opencode-cleaner [options]   (legacy alias)
 
 Options:
-  -d, --opencode-dir <path>  OpenCode data directory (default: ~/.local/share/opencode)
-      --claude-dir <path>    Claude Code directory (default: $CLAUDE_CONFIG_DIR or ~/.claude)
-      --codex-dir <path>     Codex directory (default: $CODEX_HOME or ~/.codex)
-      --project <path>       Pre-filter UI to a specific project directory (e.g. .)
-  -p, --port <port>          Local HTTP port to bind on 127.0.0.1 (default: 4317)
-      --no-open              Do not automatically open the browser
-      --demo                 Launch with synthetic OpenCode + Claude Code + Codex datasets
-  -v, --version              Print version
-  -h, --help                 Show this help message
+  -d, --opencode-dir <path>    OpenCode data directory (default: ~/.local/share/opencode)
+      --claude-dir <path>      Claude Code directory (default: $CLAUDE_CONFIG_DIR or ~/.claude)
+      --codex-dir <path>       Codex directory (default: $CODEX_HOME or ~/.codex)
+      --dsh-dir <path>         DeepSeek Harness directory (default: $DSH_HOME or ~/.dsh)
+      --cursor-dir <path>      Cursor CLI & transcripts dir (default: ~/.cursor)
+      --cursor-app-dir <path>  Cursor IDE app support dir (default: ~/Library/Application Support/Cursor)
+      --grok-dir <path>        Grok Build daemon dir (default: $GROK_HOME or ~/.grok)
+      --antigravity-dir <path> Antigravity data dir (default: $ANTIGRAVITY_HOME or ~/.gemini/antigravity)
+      --project <path>         Pre-filter UI to a specific project directory (e.g. .)
+  -p, --port <port>            Local HTTP port to bind on 127.0.0.1 (default: 4317)
+      --no-open                Do not automatically open the browser
+      --demo                   Launch with synthetic multi-agent demo datasets
+  -v, --version                Print version
+  -h, --help                   Show this help message
 `);
 }
 
@@ -133,6 +174,21 @@ async function main(): Promise<void> {
   let codexDir = args.codexDir
     ? expandUserPath(args.codexDir)
     : resolveDefaultCodexDir();
+  let dshDir = args.dshDir
+    ? expandUserPath(args.dshDir)
+    : resolveDefaultDeepSeekDir();
+  let cursorDir = args.cursorDir
+    ? expandUserPath(args.cursorDir)
+    : resolveDefaultCursorDir();
+  let cursorAppDir = args.cursorAppDir
+    ? expandUserPath(args.cursorAppDir)
+    : resolveDefaultCursorAppDir();
+  let grokDir = args.grokDir
+    ? expandUserPath(args.grokDir)
+    : resolveDefaultGrokDir();
+  let antigravityDir = args.antigravityDir
+    ? expandUserPath(args.antigravityDir)
+    : resolveDefaultAntigravityDir();
   let tempDemoDir: string | null = null;
 
   if (args.demo) {
@@ -140,9 +196,17 @@ async function main(): Promise<void> {
     dataDir = path.join(tempDemoDir, "opencode");
     claudeDir = path.join(tempDemoDir, "claude");
     codexDir = path.join(tempDemoDir, "codex");
+    dshDir = path.join(tempDemoDir, "dsh");
+    cursorDir = path.join(tempDemoDir, "cursor-home");
+    cursorAppDir = path.join(tempDemoDir, "cursor-app");
+    grokDir = path.join(tempDemoDir, "grok-home");
+    antigravityDir = path.join(tempDemoDir, "antigravity");
     await createDemoFixture(dataDir);
     await createClaudeDemoFixture(claudeDir);
     await createCodexDemoFixture(codexDir);
+    await createDeepSeekDemoFixture(dshDir);
+    await createCursorDemoFixture(cursorDir, cursorAppDir, grokDir);
+    await createAntigravityDemoFixture(antigravityDir);
   }
 
   const initialProject = args.project
@@ -153,6 +217,11 @@ async function main(): Promise<void> {
     dataDir,
     claudeDir,
     codexDir,
+    dshDir,
+    cursorDir,
+    cursorAppDir,
+    grokDir,
+    antigravityDir,
     initialProject,
     port: args.port,
     demoMode: args.demo,
@@ -164,12 +233,17 @@ async function main(): Promise<void> {
   console.log(`  OpenCode:     ${running.dataDir}`);
   console.log(`  Claude Code:  ${running.claudeDir ?? "(disabled)"}`);
   console.log(`  Codex:        ${running.codexDir ?? "(disabled)"}`);
+  console.log(`  DeepSeek:     ${running.dshDir ?? "(disabled)"}`);
+  console.log(`  Cursor CLI:   ${running.cursorDir ?? "(disabled)"}`);
+  console.log(`  Cursor App:   ${running.cursorAppDir ?? "(disabled)"}`);
+  console.log(`  Grok Build:   ${running.grokDir ?? "(disabled)"}`);
+  console.log(`  Antigravity:  ${running.antigravityDir ?? "(disabled)"}`);
   if (initialProject) {
     console.log(`  Project:      ${initialProject}`);
   }
   if (args.demo) {
     console.log(
-      "  Mode:         DEMO (synthetic OpenCode + Claude Code + Codex sessions)"
+      "  Mode:         DEMO (synthetic 6-agent datasets)"
     );
   }
   console.log("  Press Ctrl+C to stop.");

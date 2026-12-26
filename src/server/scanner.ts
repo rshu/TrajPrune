@@ -21,6 +21,13 @@ import {
   type StorageSource,
 } from "../shared/types.js";
 import {
+  deleteAntigravitySessions,
+  emptyAntigravityOverview,
+  peekAntigravitySession,
+  runAntigravityMaintenance,
+  scanAntigravity,
+} from "./adapters/antigravity.js";
+import {
   deleteClaudeSessions,
   peekClaudeSession,
   runClaudeMaintenance,
@@ -33,6 +40,21 @@ import {
   runCodexMaintenance,
   scanCodex,
 } from "./adapters/codex.js";
+import {
+  deleteCursorSessions,
+  emptyCursorOverview,
+  peekCursorSession,
+  runCursorMaintenance,
+  scanCursor,
+  type CursorDirs,
+} from "./adapters/cursor.js";
+import {
+  deleteDeepSeekSessions,
+  emptyDeepSeekOverview,
+  peekDeepSeekSession,
+  runDeepSeekMaintenance,
+  scanDeepSeekHarness,
+} from "./adapters/deepseek-harness.js";
 import {
   deleteJsonV1Sessions,
   getJsonV1Summary,
@@ -67,6 +89,57 @@ import {
   vacuumDatabase,
 } from "./safety.js";
 import { getTableColumns, listTables, openSqlite } from "./sqlite-driver.js";
+
+export interface ExtraWorkspaceDirs {
+  dshDir?: string | null;
+  cursorDir?: string | null;
+  cursorAppDir?: string | null;
+  grokDir?: string | null;
+  antigravityDir?: string | null;
+}
+
+function resolveCursorDirsArg(
+  extra?: ExtraWorkspaceDirs
+): CursorDirs | null {
+  if (!extra) return null;
+  const cursorDir = extra.cursorDir?.trim() ?? "";
+  const cursorAppDir = extra.cursorAppDir?.trim() ?? "";
+  const grokDir = extra.grokDir?.trim() ?? "";
+  if (!cursorDir && !cursorAppDir && !grokDir) return null;
+  return { cursorDir, cursorAppDir, grokDir };
+}
+
+function emptySourceRecord(): Record<StorageSource, string[]> {
+  return {
+    "json-v1": [],
+    "sqlite-v1": [],
+    "sqlite-v2": [],
+    "claude-jsonl": [],
+    "codex-sqlite": [],
+    "codex-jsonl": [],
+    "dsh-jsonl": [],
+    "cursor-grok": [],
+    "cursor-vscdb": [],
+    "cursor-cli": [],
+    "antigravity-db": [],
+  };
+}
+
+function emptySourceCountRecord(): Record<StorageSource, number> {
+  return {
+    "json-v1": 0,
+    "sqlite-v1": 0,
+    "sqlite-v2": 0,
+    "claude-jsonl": 0,
+    "codex-sqlite": 0,
+    "codex-jsonl": 0,
+    "dsh-jsonl": 0,
+    "cursor-grok": 0,
+    "cursor-vscdb": 0,
+    "cursor-cli": 0,
+    "antigravity-db": 0,
+  };
+}
 
 function emptyClaudeOverview(claudeDir?: string | null): ClaudeOverview {
   return {
@@ -108,23 +181,25 @@ function enrichRelationshipsAndDuplicates(sessions: SessionSummary[]): void {
   for (const s of sessions) {
     if (s.parentKey) {
       const parent = byKey.get(s.parentKey);
-      if (parent) {
+      if (parent && !parent.childKeys.includes(s.key)) {
         parent.childKeys.push(s.key);
       }
     }
   }
 
   // Flag duplicates across OpenCode 1.x JSON, 1.x SQLite, and 2.x SQLite
+  // (Cursor's cross-source duplicates & Grok migration flags are computed in scanCursor)
   for (const group of byAgentAndId.values()) {
     if (group.length <= 1) continue;
     for (const s of group) {
       s.duplicateInSources = group
         .filter((other) => other.source !== s.source)
         .map((other) => other.source);
-      s.isMigratedLegacy =
-        s.agent === "opencode" &&
-        s.source !== "sqlite-v2" &&
-        s.duplicateInSources.includes("sqlite-v2");
+      if (s.agent === "opencode") {
+        s.isMigratedLegacy =
+          s.source !== "sqlite-v2" &&
+          s.duplicateInSources.includes("sqlite-v2");
+      }
     }
   }
 }
@@ -132,7 +207,8 @@ function enrichRelationshipsAndDuplicates(sessions: SessionSummary[]): void {
 export async function scanWorkspace(
   dataDir: string,
   claudeDir?: string | null,
-  codexDir?: string | null
+  codexDir?: string | null,
+  extra?: ExtraWorkspaceDirs
 ): Promise<ScanResponse> {
   const resolvedDir = path.resolve(dataDir);
   const dbPath = resolveDbPath(resolvedDir);
@@ -179,6 +255,36 @@ export async function scanWorkspace(
           sessions: [] as SessionSummary[],
         };
 
+  const dshDir = extra?.dshDir;
+  const dshResult =
+    dshDir && dshDir.trim().length > 0
+      ? scanDeepSeekHarness(dshDir)
+      : {
+          overview: emptyDeepSeekOverview(dshDir),
+          sessions: [] as SessionSummary[],
+        };
+
+  const cursorDirs = resolveCursorDirsArg(extra);
+  const cursorResult = cursorDirs
+    ? await scanCursor(cursorDirs)
+    : {
+        overview: emptyCursorOverview({
+          cursorDir: extra?.cursorDir ?? "",
+          cursorAppDir: extra?.cursorAppDir ?? "",
+          grokDir: extra?.grokDir ?? "",
+        }),
+        sessions: [] as SessionSummary[],
+      };
+
+  const agyDir = extra?.antigravityDir;
+  const agyResult =
+    agyDir && agyDir.trim().length > 0
+      ? await scanAntigravity(agyDir)
+      : {
+          overview: emptyAntigravityOverview(agyDir),
+          sessions: [] as SessionSummary[],
+        };
+
   const opencodeSessions = [
     ...v2Result.sessions,
     ...v1Result.sessions,
@@ -188,6 +294,9 @@ export async function scanWorkspace(
     ...opencodeSessions,
     ...claudeResult.sessions,
     ...codexResult.sessions,
+    ...dshResult.sessions,
+    ...cursorResult.sessions,
+    ...agyResult.sessions,
   ];
   enrichRelationshipsAndDuplicates(sessions);
 
@@ -271,6 +380,34 @@ export async function scanWorkspace(
   const opencodeTotalDiskBytes =
     dbStats.fileBytes + dbStats.walBytes + jsonStorageBytes + logDirBytes;
 
+  const dshOv = dshResult.overview;
+  const dshTotalDiskBytes = dshOv.sessionsDirBytes + dshOv.projcacheBytes;
+
+  const cursorOv = cursorResult.overview;
+  const cursorGrokSessions = cursorResult.sessions.filter(
+    (s) => s.source === "cursor-grok"
+  );
+  const cursorVscdbSessions = cursorResult.sessions.filter(
+    (s) => s.source === "cursor-vscdb"
+  );
+  const cursorCliSessions = cursorResult.sessions.filter(
+    (s) => s.source === "cursor-cli"
+  );
+  const cursorTotalDiskBytes =
+    cursorOv.grokSessionsBytes +
+    cursorOv.vscdbBytes +
+    cursorOv.cliChatsBytes +
+    cursorOv.transcriptsBytes +
+    cursorOv.agentStoresBytes +
+    cursorOv.auxCacheBytes.total;
+
+  const agyOv = agyResult.overview;
+  const agyTotalDiskBytes =
+    agyOv.conversationsDirBytes +
+    agyOv.brainDirBytes +
+    agyOv.summariesDbBytes +
+    agyOv.auxCacheBytes.total;
+
   const agents: Record<AgentId, AgentSummaryInfo> = {
     opencode: {
       id: "opencode",
@@ -298,6 +435,37 @@ export async function scanWorkspace(
       sessionCount: codexOv.sessionCount,
       totalBytes: codexTotalDiskBytes,
       runningCount: codexOv.runningProcesses.length,
+    },
+    "deepseek-harness": {
+      id: "deepseek-harness",
+      label: "DeepSeek Harness",
+      dataDir: dshOv.dataDir,
+      available: dshOv.exists,
+      sessionCount: dshOv.sessionCount,
+      totalBytes: dshTotalDiskBytes,
+      runningCount: dshOv.runningProcesses.length,
+    },
+    cursor: {
+      id: "cursor",
+      label: "Cursor / Grok",
+      dataDir: cursorOv.grokExists
+        ? cursorOv.grokDir
+        : cursorOv.vscdbExists
+        ? cursorOv.cursorAppDir
+        : cursorOv.cursorDir,
+      available: cursorOv.exists,
+      sessionCount: cursorOv.sessionCount,
+      totalBytes: cursorTotalDiskBytes,
+      runningCount: cursorOv.runningProcesses.length,
+    },
+    antigravity: {
+      id: "antigravity",
+      label: "Antigravity",
+      dataDir: agyOv.dataDir,
+      available: agyOv.exists,
+      sessionCount: agyOv.sessionCount,
+      totalBytes: agyTotalDiskBytes,
+      runningCount: agyOv.runningProcesses.length,
     },
   };
 
@@ -328,6 +496,11 @@ export async function scanWorkspace(
           codexJsonlSessions.length > 0,
           codexJsonlSessions
         ),
+        "dsh-jsonl": summarize(dshOv.exists, dshResult.sessions),
+        "cursor-grok": summarize(cursorOv.grokExists, cursorGrokSessions),
+        "cursor-vscdb": summarize(cursorOv.vscdbExists, cursorVscdbSessions),
+        "cursor-cli": summarize(cursorOv.cliExists, cursorCliSessions),
+        "antigravity-db": summarize(agyOv.exists, agyResult.sessions),
       },
       orphanedEvents,
       migratedLegacyCount,
@@ -338,6 +511,9 @@ export async function scanWorkspace(
     },
     claudeOverview: claudeOv,
     codexOverview: codexOv,
+    deepseekOverview: dshOv,
+    cursorOverview: cursorOv,
+    antigravityOverview: agyOv,
     agents,
     sessions,
     projects: Array.from(projectSet).sort((a, b) => a.localeCompare(b)),
@@ -349,7 +525,8 @@ export async function peekSession(
   dataDir: string,
   key: string,
   claudeDir?: string | null,
-  codexDir?: string | null
+  codexDir?: string | null,
+  extra?: ExtraWorkspaceDirs
 ): Promise<SessionDetail | null> {
   const parsed = parseSessionKey(key);
   if (!parsed) return null;
@@ -362,6 +539,28 @@ export async function peekSession(
   if (parsed.source === "codex-sqlite" || parsed.source === "codex-jsonl") {
     if (!codexDir || codexDir.trim().length === 0) return null;
     return peekCodexSession(codexDir, parsed.id);
+  }
+
+  if (parsed.source === "dsh-jsonl") {
+    if (!extra?.dshDir || extra.dshDir.trim().length === 0) return null;
+    return peekDeepSeekSession(extra.dshDir, parsed.id);
+  }
+
+  if (
+    parsed.source === "cursor-grok" ||
+    parsed.source === "cursor-vscdb" ||
+    parsed.source === "cursor-cli"
+  ) {
+    const cursorDirs = resolveCursorDirsArg(extra);
+    if (!cursorDirs) return null;
+    return peekCursorSession(cursorDirs, parsed.source, parsed.id);
+  }
+
+  if (parsed.source === "antigravity-db") {
+    if (!extra?.antigravityDir || extra.antigravityDir.trim().length === 0) {
+      return null;
+    }
+    return peekAntigravitySession(extra.antigravityDir, parsed.id);
   }
 
   const resolvedDir = path.resolve(dataDir);
@@ -447,14 +646,7 @@ async function expandWithDescendantsFast(
   initialKeys: string[]
 ): Promise<string[]> {
   const result = new Set<string>(initialKeys);
-  const bySource: Record<StorageSource, string[]> = {
-    "json-v1": [],
-    "sqlite-v1": [],
-    "sqlite-v2": [],
-    "claude-jsonl": [],
-    "codex-sqlite": [],
-    "codex-jsonl": [],
-  };
+  const bySource = emptySourceRecord();
 
   for (const key of initialKeys) {
     const parsed = parseSessionKey(key);
@@ -532,7 +724,8 @@ export async function deleteSessions(
   dataDir: string,
   req: DeleteRequest,
   claudeDir?: string | null,
-  codexDir?: string | null
+  codexDir?: string | null,
+  extra?: ExtraWorkspaceDirs
 ): Promise<DeleteResult> {
   const resolvedDir = path.resolve(dataDir);
   const dbPath = resolveDbPath(resolvedDir);
@@ -544,14 +737,7 @@ export async function deleteSessions(
       ? await expandWithDescendantsFast(resolvedDir, dbPath, req.keys)
       : Array.from(new Set(req.keys));
 
-  const bySource: Record<StorageSource, string[]> = {
-    "json-v1": [],
-    "sqlite-v1": [],
-    "sqlite-v2": [],
-    "claude-jsonl": [],
-    "codex-sqlite": [],
-    "codex-jsonl": [],
-  };
+  const bySource = emptySourceRecord();
 
   for (const key of keysToDelete) {
     const parsed = parseSessionKey(key);
@@ -568,8 +754,22 @@ export async function deleteSessions(
   const hasClaudeWork = bySource["claude-jsonl"].length > 0;
   let hasCodexWork =
     bySource["codex-sqlite"].length > 0 || bySource["codex-jsonl"].length > 0;
+  let hasDshWork = bySource["dsh-jsonl"].length > 0;
+  let hasCursorWork =
+    bySource["cursor-grok"].length > 0 ||
+    bySource["cursor-vscdb"].length > 0 ||
+    bySource["cursor-cli"].length > 0;
+  let hasAgyWork = bySource["antigravity-db"].length > 0;
 
-  if (mode === "prune_bloat" && (hasSqliteWork || hasJsonWork || hasCodexWork)) {
+  if (
+    mode === "prune_bloat" &&
+    (hasSqliteWork ||
+      hasJsonWork ||
+      hasCodexWork ||
+      hasDshWork ||
+      hasCursorWork ||
+      hasAgyWork)
+  ) {
     warnings.push(
       "Subagent/tool-result bloat pruning applies only to Claude Code sessions; other agent sessions were skipped."
     );
@@ -578,9 +778,17 @@ export async function deleteSessions(
     bySource["sqlite-v2"] = [];
     bySource["codex-sqlite"] = [];
     bySource["codex-jsonl"] = [];
+    bySource["dsh-jsonl"] = [];
+    bySource["cursor-grok"] = [];
+    bySource["cursor-vscdb"] = [];
+    bySource["cursor-cli"] = [];
+    bySource["antigravity-db"] = [];
     hasSqliteWork = false;
     hasJsonWork = false;
     hasCodexWork = false;
+    hasDshWork = false;
+    hasCursorWork = false;
+    hasAgyWork = false;
   }
 
   // Only enforce the OpenCode running-process guard when actually mutating OpenCode data
@@ -595,29 +803,36 @@ export async function deleteSessions(
     }
   }
 
-  if (!hasSqliteWork && !hasJsonWork && !hasClaudeWork && !hasCodexWork) {
+  if (
+    !hasSqliteWork &&
+    !hasJsonWork &&
+    !hasClaudeWork &&
+    !hasCodexWork &&
+    !hasDshWork &&
+    !hasCursorWork &&
+    !hasAgyWork
+  ) {
     return {
       mode,
       deletedKeys: [],
-      deletedBySource: {
-        "json-v1": 0,
-        "sqlite-v1": 0,
-        "sqlite-v2": 0,
-        "claude-jsonl": 0,
-        "codex-sqlite": 0,
-        "codex-jsonl": 0,
-      },
+      deletedBySource: emptySourceCountRecord(),
       filesRemoved: 0,
       rowsRemoved: 0,
       eventsRemoved: 0,
       backupPath: null,
       claudeBackupPath: null,
       codexBackupPath: null,
+      deepseekBackupPath: null,
+      cursorBackupPath: null,
+      antigravityBackupPath: null,
       dbBytesBefore: getFileSizeSafe(dbPath),
       dbBytesAfter: getFileSizeSafe(dbPath),
       jsonBytesFreed: 0,
       claudeBytesFreed: 0,
       codexBytesFreed: 0,
+      deepseekBytesFreed: 0,
+      cursorBytesFreed: 0,
+      antigravityBytesFreed: 0,
       vacuumRan: false,
       warnings,
     };
@@ -637,20 +852,19 @@ export async function deleteSessions(
   }
 
   const deletedKeys: string[] = [];
-  const deletedBySource: Record<StorageSource, number> = {
-    "json-v1": 0,
-    "sqlite-v1": 0,
-    "sqlite-v2": 0,
-    "claude-jsonl": 0,
-    "codex-sqlite": 0,
-    "codex-jsonl": 0,
-  };
+  const deletedBySource = emptySourceCountRecord();
   let filesRemoved = 0;
   let jsonBytesFreed = 0;
   let claudeBytesFreed = 0;
   let codexBytesFreed = 0;
+  let deepseekBytesFreed = 0;
+  let cursorBytesFreed = 0;
+  let antigravityBytesFreed = 0;
   let claudeBackupPath: string | null = null;
   let codexBackupPath: string | null = null;
+  let deepseekBackupPath: string | null = null;
+  let cursorBackupPath: string | null = null;
+  let antigravityBackupPath: string | null = null;
   let rowsRemoved = 0;
   let eventsRemoved = 0;
   let vacuumRan = false;
@@ -740,6 +954,78 @@ export async function deleteSessions(
     warnings.push(...res.warnings);
   }
 
+  if (hasDshWork) {
+    if (!extra?.dshDir || extra.dshDir.trim().length === 0) {
+      throw new Error("DeepSeek Harness directory is not configured.");
+    }
+    const res = deleteDeepSeekSessions(extra.dshDir, bySource["dsh-jsonl"], {
+      includeChildren: req.includeChildren,
+      createBackup: req.createBackup,
+      forceWhileRunning: req.forceWhileRunning,
+    });
+    filesRemoved += res.filesRemoved;
+    deepseekBytesFreed += res.bytesFreed;
+    deepseekBackupPath = res.backupPath;
+    deletedBySource["dsh-jsonl"] = res.deletedIds.length;
+    for (const id of res.deletedIds) deletedKeys.push(`dsh-jsonl:${id}`);
+    warnings.push(...res.warnings);
+  }
+
+  if (hasCursorWork) {
+    const cursorDirs = resolveCursorDirsArg(extra);
+    if (!cursorDirs) {
+      throw new Error("Cursor / Grok Build directories are not configured.");
+    }
+    const res = await deleteCursorSessions(
+      cursorDirs,
+      {
+        grokIds: bySource["cursor-grok"],
+        vscdbIds: bySource["cursor-vscdb"],
+        cliIds: bySource["cursor-cli"],
+      },
+      {
+        includeChildren: req.includeChildren,
+        createBackup: req.createBackup,
+        vacuumAfter: req.vacuumAfter,
+        forceWhileRunning: req.forceWhileRunning,
+      }
+    );
+    filesRemoved += res.filesRemoved;
+    rowsRemoved += res.rowsRemoved;
+    cursorBytesFreed += res.bytesFreed;
+    cursorBackupPath = res.backupPath;
+    if (res.vacuumRan) vacuumRan = true;
+    deletedBySource["cursor-grok"] += res.deletedBySource["cursor-grok"];
+    deletedBySource["cursor-vscdb"] += res.deletedBySource["cursor-vscdb"];
+    deletedBySource["cursor-cli"] += res.deletedBySource["cursor-cli"];
+    deletedKeys.push(...res.deletedKeys);
+    warnings.push(...res.warnings);
+  }
+
+  if (hasAgyWork) {
+    if (!extra?.antigravityDir || extra.antigravityDir.trim().length === 0) {
+      throw new Error("Antigravity directory is not configured.");
+    }
+    const res = await deleteAntigravitySessions(
+      extra.antigravityDir,
+      bySource["antigravity-db"],
+      {
+        includeChildren: req.includeChildren,
+        createBackup: req.createBackup,
+        vacuumAfter: req.vacuumAfter,
+        forceWhileRunning: req.forceWhileRunning,
+      }
+    );
+    filesRemoved += res.filesRemoved;
+    rowsRemoved += res.rowsRemoved;
+    antigravityBytesFreed += res.bytesFreed;
+    antigravityBackupPath = res.backupPath;
+    if (res.vacuumRan) vacuumRan = true;
+    deletedBySource["antigravity-db"] = res.deletedIds.length;
+    for (const id of res.deletedIds) deletedKeys.push(`antigravity-db:${id}`);
+    warnings.push(...res.warnings);
+  }
+
   let dbBytesAfter =
     getFileSizeSafe(dbPath) +
     getFileSizeSafe(`${dbPath}-wal`) +
@@ -776,14 +1062,26 @@ export async function deleteSessions(
     filesRemoved,
     rowsRemoved,
     eventsRemoved,
-    backupPath: backupPath ?? claudeBackupPath ?? codexBackupPath,
+    backupPath:
+      backupPath ??
+      claudeBackupPath ??
+      codexBackupPath ??
+      deepseekBackupPath ??
+      cursorBackupPath ??
+      antigravityBackupPath,
     claudeBackupPath,
     codexBackupPath,
+    deepseekBackupPath,
+    cursorBackupPath,
+    antigravityBackupPath,
     dbBytesBefore,
     dbBytesAfter,
     jsonBytesFreed,
     claudeBytesFreed,
     codexBytesFreed,
+    deepseekBytesFreed,
+    cursorBytesFreed,
+    antigravityBytesFreed,
     vacuumRan,
     warnings,
   };
@@ -793,7 +1091,8 @@ export async function runMaintenance(
   dataDir: string,
   req: MaintenanceRequest,
   claudeDir?: string | null,
-  codexDir?: string | null
+  codexDir?: string | null,
+  extra?: ExtraWorkspaceDirs
 ): Promise<MaintenanceResult> {
   if (req.action.startsWith("claude_")) {
     if (!claudeDir || claudeDir.trim().length === 0) {
@@ -807,6 +1106,28 @@ export async function runMaintenance(
       throw new Error("Codex directory is not configured.");
     }
     return runCodexMaintenance(codexDir, req);
+  }
+
+  if (req.action.startsWith("dsh_")) {
+    if (!extra?.dshDir || extra.dshDir.trim().length === 0) {
+      throw new Error("DeepSeek Harness directory is not configured.");
+    }
+    return runDeepSeekMaintenance(extra.dshDir, req);
+  }
+
+  if (req.action.startsWith("cursor_")) {
+    const cursorDirs = resolveCursorDirsArg(extra);
+    if (!cursorDirs) {
+      throw new Error("Cursor / Grok Build directories are not configured.");
+    }
+    return runCursorMaintenance(cursorDirs, req);
+  }
+
+  if (req.action.startsWith("agy_")) {
+    if (!extra?.antigravityDir || extra.antigravityDir.trim().length === 0) {
+      throw new Error("Antigravity directory is not configured.");
+    }
+    return runAntigravityMaintenance(extra.antigravityDir, req);
   }
 
   const resolvedDir = path.resolve(dataDir);

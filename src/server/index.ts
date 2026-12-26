@@ -9,21 +9,30 @@ import type {
   DeleteRequest,
   MaintenanceRequest,
 } from "../shared/types.js";
+import { detectRunningAntigravity } from "./adapters/antigravity.js";
 import { detectRunningClaude } from "./adapters/claude-code.js";
 import { detectRunningCodex } from "./adapters/codex.js";
+import { detectRunningCursor } from "./adapters/cursor.js";
+import { detectRunningDeepSeek } from "./adapters/deepseek-harness.js";
 import {
   deleteBackups,
   detectRunningOpencode,
   expandUserPath,
+  resolveDefaultAntigravityDir,
   resolveDefaultClaudeDir,
   resolveDefaultCodexDir,
+  resolveDefaultCursorAppDir,
+  resolveDefaultCursorDir,
   resolveDefaultDataDir,
+  resolveDefaultDeepSeekDir,
+  resolveDefaultGrokDir,
 } from "./safety.js";
 import {
   deleteSessions,
   peekSession,
   runMaintenance,
   scanWorkspace,
+  type ExtraWorkspaceDirs,
 } from "./scanner.js";
 
 const MIME_TYPES: Record<string, string> = {
@@ -41,6 +50,11 @@ export interface ServerOptions {
   dataDir?: string;
   claudeDir?: string | null;
   codexDir?: string | null;
+  dshDir?: string | null;
+  cursorDir?: string | null;
+  cursorAppDir?: string | null;
+  grokDir?: string | null;
+  antigravityDir?: string | null;
   port?: number;
   host?: string;
   demoMode?: boolean;
@@ -56,6 +70,11 @@ export interface RunningServer {
   dataDir: string;
   claudeDir: string | null;
   codexDir: string | null;
+  dshDir: string | null;
+  cursorDir: string | null;
+  cursorAppDir: string | null;
+  grokDir: string | null;
+  antigravityDir: string | null;
   close(): Promise<void>;
 }
 
@@ -142,6 +161,26 @@ export async function startServer(
     options.codexDir === null
       ? null
       : expandUserPath(options.codexDir ?? resolveDefaultCodexDir());
+  const initialDshDir =
+    options.dshDir === null
+      ? null
+      : expandUserPath(options.dshDir ?? resolveDefaultDeepSeekDir());
+  const initialCursorDir =
+    options.cursorDir === null
+      ? null
+      : expandUserPath(options.cursorDir ?? resolveDefaultCursorDir());
+  const initialCursorAppDir =
+    options.cursorAppDir === null
+      ? null
+      : expandUserPath(options.cursorAppDir ?? resolveDefaultCursorAppDir());
+  const initialGrokDir =
+    options.grokDir === null
+      ? null
+      : expandUserPath(options.grokDir ?? resolveDefaultGrokDir());
+  const initialAntigravityDir =
+    options.antigravityDir === null
+      ? null
+      : expandUserPath(options.antigravityDir ?? resolveDefaultAntigravityDir());
   const demoMode = options.demoMode ?? false;
   const initialProject = options.initialProject
     ? normalizeProjectPath(expandUserPath(options.initialProject))
@@ -192,11 +231,65 @@ export async function startServer(
         return initialCodexDir;
       };
 
+      const resolveOptionalOverride = (
+        override: string | null | undefined,
+        fallback: string | null
+      ): string | null => {
+        if (override && override.trim().length > 0) {
+          return expandUserPath(override);
+        }
+        return fallback;
+      };
+
+      const resolveExtraFromSearch = (
+        params: URLSearchParams
+      ): ExtraWorkspaceDirs => ({
+        dshDir: resolveOptionalOverride(params.get("dshDir"), initialDshDir),
+        cursorDir: resolveOptionalOverride(
+          params.get("cursorDir"),
+          initialCursorDir
+        ),
+        cursorAppDir: resolveOptionalOverride(
+          params.get("cursorAppDir"),
+          initialCursorAppDir
+        ),
+        grokDir: resolveOptionalOverride(params.get("grokDir"), initialGrokDir),
+        antigravityDir: resolveOptionalOverride(
+          params.get("antigravityDir"),
+          initialAntigravityDir
+        ),
+      });
+
+      const resolveExtraFromBody = (body: {
+        dshDir?: string;
+        cursorDir?: string;
+        cursorAppDir?: string;
+        grokDir?: string;
+        antigravityDir?: string;
+      }): ExtraWorkspaceDirs => ({
+        dshDir: resolveOptionalOverride(body.dshDir, initialDshDir),
+        cursorDir: resolveOptionalOverride(body.cursorDir, initialCursorDir),
+        cursorAppDir: resolveOptionalOverride(
+          body.cursorAppDir,
+          initialCursorAppDir
+        ),
+        grokDir: resolveOptionalOverride(body.grokDir, initialGrokDir),
+        antigravityDir: resolveOptionalOverride(
+          body.antigravityDir,
+          initialAntigravityDir
+        ),
+      });
+
       // ---- API Routes ----
       if (pathname === "/api/bootstrap" && method === "GET") {
         const defaultOpencodeDir = resolveDefaultDataDir();
         const defaultClaudeDir = resolveDefaultClaudeDir();
         const defaultCodexDir = resolveDefaultCodexDir();
+        const defaultDshDir = resolveDefaultDeepSeekDir();
+        const defaultCursorDir = resolveDefaultCursorDir();
+        const defaultCursorAppDir = resolveDefaultCursorAppDir();
+        const defaultGrokDir = resolveDefaultGrokDir();
+        const defaultAntigravityDir = resolveDefaultAntigravityDir();
         sendJson(res, 200, {
           token,
           dataDir: initialDataDir,
@@ -207,6 +300,16 @@ export async function startServer(
           defaultClaudeDir,
           codexDir: initialCodexDir ?? "",
           defaultCodexDir,
+          dshDir: initialDshDir ?? "",
+          defaultDshDir,
+          cursorDir: initialCursorDir ?? "",
+          defaultCursorDir,
+          cursorAppDir: initialCursorAppDir ?? "",
+          defaultCursorAppDir,
+          grokDir: initialGrokDir ?? "",
+          defaultGrokDir,
+          antigravityDir: initialAntigravityDir ?? "",
+          defaultAntigravityDir,
           initialProject,
           demoMode,
         });
@@ -223,10 +326,12 @@ export async function startServer(
         const targetCodexDir = resolveTargetCodexDir(
           url.searchParams.get("codexDir")
         );
+        const extra = resolveExtraFromSearch(url.searchParams);
         const data = await scanWorkspace(
           targetDir,
           targetClaudeDir,
-          targetCodexDir
+          targetCodexDir,
+          extra
         );
         sendJson(res, 200, data);
         return;
@@ -243,11 +348,13 @@ export async function startServer(
         const targetCodexDir = resolveTargetCodexDir(
           url.searchParams.get("codexDir")
         );
+        const extra = resolveExtraFromSearch(url.searchParams);
         const detail = await peekSession(
           targetDir,
           key,
           targetClaudeDir,
-          targetCodexDir
+          targetCodexDir,
+          extra
         );
         if (!detail) {
           sendJson(res, 404, { error: `Session not found: ${key}` });
@@ -268,11 +375,13 @@ export async function startServer(
         const targetCodexDir = resolveTargetCodexDir(
           url.searchParams.get("codexDir")
         );
+        const extra = resolveExtraFromSearch(url.searchParams);
         const detail = await peekSession(
           targetDir,
           key,
           targetClaudeDir,
-          targetCodexDir
+          targetCodexDir,
+          extra
         );
         if (!detail) {
           sendJson(res, 404, { error: `Session not found: ${key}` });
@@ -293,20 +402,33 @@ export async function startServer(
         const targetClaudeDir = resolveTargetClaudeDir(
           url.searchParams.get("claudeDir")
         );
+        const targetGrokDir = resolveOptionalOverride(
+          url.searchParams.get("grokDir"),
+          initialGrokDir
+        );
         const opencodeProcesses = detectRunningOpencode();
         const claude = targetClaudeDir
           ? detectRunningClaude(targetClaudeDir)
           : { activeSessionIds: new Set<string>(), runningProcesses: [] };
         const codexProcesses = detectRunningCodex();
+        const deepseekProcesses = detectRunningDeepSeek();
+        const cursorProcesses = detectRunningCursor(targetGrokDir);
+        const antigravityProcesses = detectRunningAntigravity();
         sendJson(res, 200, {
           runningProcesses: [
             ...opencodeProcesses,
             ...claude.runningProcesses,
             ...codexProcesses,
+            ...deepseekProcesses,
+            ...cursorProcesses,
+            ...antigravityProcesses,
           ],
           opencodeProcesses,
           claudeProcesses: claude.runningProcesses,
           codexProcesses,
+          deepseekProcesses,
+          cursorProcesses,
+          antigravityProcesses,
           activeClaudeSessionIds: Array.from(claude.activeSessionIds),
         });
         return;
@@ -333,6 +455,11 @@ export async function startServer(
             opencodeDir?: string;
             claudeDir?: string;
             codexDir?: string;
+            dshDir?: string;
+            cursorDir?: string;
+            cursorAppDir?: string;
+            grokDir?: string;
+            antigravityDir?: string;
           }
         >(req);
         if (!Array.isArray(body.keys) || body.keys.length === 0) {
@@ -342,11 +469,13 @@ export async function startServer(
         const targetDir = resolveTargetOpencodeDir(body.opencodeDir ?? body.dir);
         const targetClaudeDir = resolveTargetClaudeDir(body.claudeDir);
         const targetCodexDir = resolveTargetCodexDir(body.codexDir);
+        const extra = resolveExtraFromBody(body);
         const result = await deleteSessions(
           targetDir,
           body,
           targetClaudeDir,
-          targetCodexDir
+          targetCodexDir,
+          extra
         );
         sendJson(res, 200, result);
         return;
@@ -359,6 +488,11 @@ export async function startServer(
             opencodeDir?: string;
             claudeDir?: string;
             codexDir?: string;
+            dshDir?: string;
+            cursorDir?: string;
+            cursorAppDir?: string;
+            grokDir?: string;
+            antigravityDir?: string;
           }
         >(req);
         if (!body.action) {
@@ -368,11 +502,13 @@ export async function startServer(
         const targetDir = resolveTargetOpencodeDir(body.opencodeDir ?? body.dir);
         const targetClaudeDir = resolveTargetClaudeDir(body.claudeDir);
         const targetCodexDir = resolveTargetCodexDir(body.codexDir);
+        const extra = resolveExtraFromBody(body);
         const result = await runMaintenance(
           targetDir,
           body,
           targetClaudeDir,
-          targetCodexDir
+          targetCodexDir,
+          extra
         );
         sendJson(res, 200, result);
         return;
@@ -385,10 +521,48 @@ export async function startServer(
             opencodeDir?: string;
             claudeDir?: string;
             codexDir?: string;
+            dshDir?: string;
+            cursorDir?: string;
+            cursorAppDir?: string;
+            grokDir?: string;
+            antigravityDir?: string;
           }
         >(req);
         if (!Array.isArray(body.names) || body.names.length === 0) {
           sendJson(res, 400, { error: "names array is required" });
+          return;
+        }
+        if (body.agent === "cursor") {
+          const extra = resolveExtraFromBody(body);
+          const roots = Array.from(
+            new Set(
+              [extra.cursorDir, extra.grokDir, extra.cursorAppDir].filter(
+                (r): r is string => Boolean(r && r.trim().length > 0)
+              )
+            )
+          );
+          if (roots.length === 0) {
+            sendJson(res, 400, {
+              error: "Target backup directory not configured",
+            });
+            return;
+          }
+          const deletedSet = new Set<string>();
+          let bytesFreed = 0;
+          let remaining = [...body.names];
+          for (const root of roots) {
+            if (remaining.length === 0) break;
+            const r = deleteBackups(root, remaining);
+            for (const n of r.deletedNames) deletedSet.add(n);
+            bytesFreed += r.bytesFreed;
+            remaining = remaining.filter((n) => !deletedSet.has(n));
+          }
+          const warnings = remaining.map((n) => `Backup not found: ${n}`);
+          sendJson(res, 200, {
+            deletedNames: Array.from(deletedSet),
+            bytesFreed,
+            warnings,
+          });
           return;
         }
         const targetDir =
@@ -396,6 +570,13 @@ export async function startServer(
             ? resolveTargetClaudeDir(body.claudeDir)
             : body.agent === "codex"
             ? resolveTargetCodexDir(body.codexDir)
+            : body.agent === "deepseek-harness"
+            ? resolveOptionalOverride(body.dshDir, initialDshDir)
+            : body.agent === "antigravity"
+            ? resolveOptionalOverride(
+                body.antigravityDir,
+                initialAntigravityDir
+              )
             : resolveTargetOpencodeDir(body.opencodeDir ?? body.dir);
         if (!targetDir) {
           sendJson(res, 400, { error: "Target backup directory not configured" });
@@ -480,6 +661,11 @@ export async function startServer(
     dataDir: initialDataDir,
     claudeDir: initialClaudeDir,
     codexDir: initialCodexDir,
+    dshDir: initialDshDir,
+    cursorDir: initialCursorDir,
+    cursorAppDir: initialCursorAppDir,
+    grokDir: initialGrokDir,
+    antigravityDir: initialAntigravityDir,
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));

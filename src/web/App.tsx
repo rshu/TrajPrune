@@ -2,20 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
-  ChevronDown,
-  Cpu,
-  FolderKanban,
   FolderOpen,
-  LayoutGrid,
   Layers,
-  List,
   Loader2,
   Moon,
   RefreshCw,
-  RotateCcw,
   ShieldCheck,
   Sun,
-  Terminal,
   X,
 } from "lucide-react";
 import { filterSessions } from "../shared/filter.js";
@@ -56,6 +49,11 @@ import {
   postMaintenance,
   type DirParams,
 } from "./api.js";
+import {
+  AgentSidebar,
+  type AgentTab,
+  type WorkspaceView,
+} from "./components/AgentSidebar.js";
 import { DeleteModal } from "./components/DeleteModal.js";
 import { FilterBar } from "./components/FilterBar.js";
 import { MaintenanceModal } from "./components/MaintenanceModal.js";
@@ -63,7 +61,12 @@ import { ProjectsTable } from "./components/ProjectsTable.js";
 import { SessionPeekDrawer } from "./components/SessionPeekDrawer.js";
 import { SessionTable } from "./components/SessionTable.js";
 import { StorageOverviewCards } from "./components/StorageOverview.js";
-import { formatBytes, shortenPath } from "./utils/format.js";
+import {
+  StoragePathsModal,
+  type AllDirsState,
+} from "./components/StoragePathsModal.js";
+import { AGENT_ORDER } from "./utils/agents.js";
+import { formatBytes } from "./utils/format.js";
 
 const INITIAL_FILTER: FilterParams = {
   sources: [],
@@ -83,6 +86,17 @@ const INITIAL_FILTER: FilterParams = {
   sortDir: "desc",
 };
 
+const EMPTY_DIRS: AllDirsState = {
+  opencodeDir: "",
+  claudeDir: "",
+  codexDir: "",
+  dshDir: "",
+  cursorDir: "",
+  cursorAppDir: "",
+  grokDir: "",
+  antigravityDir: "",
+};
+
 interface Notice {
   kind: "success" | "error";
   title: string;
@@ -90,8 +104,6 @@ interface Notice {
 }
 
 type Theme = "dark" | "light";
-type AgentTab = "all" | AgentId;
-type WorkspaceView = "sessions" | "projects";
 
 function getInitialTheme(): Theme {
   if (typeof window === "undefined") return "dark";
@@ -107,23 +119,26 @@ function getInitialTheme(): Theme {
   return document.documentElement.classList.contains("dark") ? "dark" : "light";
 }
 
+function getInitialSidebarCollapsed(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem("trajprune-sidebar-collapsed") === "1";
+  } catch {
+    return false;
+  }
+}
+
 export function App() {
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
+    getInitialSidebarCollapsed
+  );
   const [activeAgent, setActiveAgent] = useState<AgentTab>("all");
   const [viewMode, setViewMode] = useState<WorkspaceView>("sessions");
 
-  const [opencodeDir, setOpencodeDir] = useState("");
-  const [claudeDir, setClaudeDir] = useState("");
-  const [codexDir, setCodexDir] = useState("");
-  const [defaultDirs, setDefaultDirs] = useState({
-    opencode: "",
-    claude: "",
-    codex: "",
-  });
-  const [opencodeDirInput, setOpencodeDirInput] = useState("");
-  const [claudeDirInput, setClaudeDirInput] = useState("");
-  const [codexDirInput, setCodexDirInput] = useState("");
-  const [pathsPanelOpen, setPathsPanelOpen] = useState(false);
+  const [dirs, setDirs] = useState<AllDirsState>(EMPTY_DIRS);
+  const [defaultDirs, setDefaultDirs] = useState<AllDirsState>(EMPTY_DIRS);
+  const [pathsModalOpen, setPathsModalOpen] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
 
   const [scan, setScan] = useState<ScanResponse | null>(null);
@@ -166,18 +181,33 @@ export function App() {
     }
   }, [theme]);
 
-  const loadWorkspace = useCallback(async (dirs?: DirParams) => {
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        "trajprune-sidebar-collapsed",
+        sidebarCollapsed ? "1" : "0"
+      );
+    } catch {
+      // ignore
+    }
+  }, [sidebarCollapsed]);
+
+  const loadWorkspace = useCallback(async (targetDirs?: DirParams) => {
     setLoading(true);
     setScanError(null);
     try {
-      const result = await fetchScan(dirs);
+      const result = await fetchScan(targetDirs);
       setScan(result);
-      setOpencodeDir(result.overview.dataDir);
-      setOpencodeDirInput(result.overview.dataDir);
-      setClaudeDir(result.claudeOverview.dataDir);
-      setClaudeDirInput(result.claudeOverview.dataDir);
-      setCodexDir(result.codexOverview.dataDir);
-      setCodexDirInput(result.codexOverview.dataDir);
+      setDirs({
+        opencodeDir: result.overview.dataDir,
+        claudeDir: result.claudeOverview.dataDir,
+        codexDir: result.codexOverview.dataDir,
+        dshDir: result.deepseekOverview.dataDir,
+        cursorDir: result.cursorOverview.cursorDir,
+        cursorAppDir: result.cursorOverview.cursorAppDir,
+        grokDir: result.cursorOverview.grokDir,
+        antigravityDir: result.antigravityOverview.dataDir,
+      });
       const validKeys = new Set(result.sessions.map((s) => s.key));
       setSelection((prev) => pruneSelectionState(prev, validKeys));
       setPeekKey((prev) => (prev && validKeys.has(prev) ? prev : null));
@@ -193,24 +223,31 @@ export function App() {
       try {
         const boot = await fetchBootstrap();
         setDemoMode(boot.demoMode);
-        const oc = boot.opencodeDir || boot.dataDir;
-        const cc = boot.claudeDir || boot.defaultClaudeDir;
-        const cx = boot.codexDir || boot.defaultCodexDir;
+        const initDirs: AllDirsState = {
+          opencodeDir: boot.opencodeDir || boot.dataDir,
+          claudeDir: boot.claudeDir || boot.defaultClaudeDir,
+          codexDir: boot.codexDir || boot.defaultCodexDir,
+          dshDir: boot.dshDir || boot.defaultDshDir,
+          cursorDir: boot.cursorDir || boot.defaultCursorDir,
+          cursorAppDir: boot.cursorAppDir || boot.defaultCursorAppDir,
+          grokDir: boot.grokDir || boot.defaultGrokDir,
+          antigravityDir: boot.antigravityDir || boot.defaultAntigravityDir,
+        };
         setDefaultDirs({
-          opencode: boot.defaultOpencodeDir || boot.defaultDataDir,
-          claude: boot.defaultClaudeDir,
-          codex: boot.defaultCodexDir,
+          opencodeDir: boot.defaultOpencodeDir || boot.defaultDataDir,
+          claudeDir: boot.defaultClaudeDir,
+          codexDir: boot.defaultCodexDir,
+          dshDir: boot.defaultDshDir,
+          cursorDir: boot.defaultCursorDir,
+          cursorAppDir: boot.defaultCursorAppDir,
+          grokDir: boot.defaultGrokDir,
+          antigravityDir: boot.defaultAntigravityDir,
         });
-        setOpencodeDir(oc);
-        setOpencodeDirInput(oc);
-        setClaudeDir(cc);
-        setClaudeDirInput(cc);
-        setCodexDir(cx);
-        setCodexDirInput(cx);
+        setDirs(initDirs);
         if (boot.initialProject) {
           setFilter((prev) => ({ ...prev, project: boot.initialProject! }));
         }
-        await loadWorkspace({ opencodeDir: oc, claudeDir: cc, codexDir: cx });
+        await loadWorkspace(initDirs);
       } catch (err) {
         setScanError(err instanceof Error ? err.message : String(err));
         setLoading(false);
@@ -220,7 +257,8 @@ export function App() {
 
   // Load peek detail whenever peekKey changes
   useEffect(() => {
-    if (!peekKey || (!opencodeDir && !claudeDir && !codexDir)) {
+    const hasAnyDir = Object.values(dirs).some(Boolean);
+    if (!peekKey || !hasAnyDir) {
       setPeekDetail(null);
       setPeekError(null);
       return;
@@ -228,7 +266,7 @@ export function App() {
     let cancelled = false;
     setPeekLoading(true);
     setPeekError(null);
-    fetchSessionDetail(peekKey, { opencodeDir, claudeDir, codexDir })
+    fetchSessionDetail(peekKey, dirs)
       .then((detail) => {
         if (!cancelled) setPeekDetail(detail);
       })
@@ -243,12 +281,11 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [peekKey, opencodeDir, claudeDir, codexDir]);
+  }, [peekKey, dirs]);
 
   const handleSelectAgent = (next: AgentTab) => {
     setActiveAgent(next);
     setFilter((prev) => {
-      // Clear project filter if the selected project doesn't exist in the target agent tab
       let nextProject = prev.project ?? null;
       if (nextProject && scan && next !== "all") {
         const existsInTarget = scan.sessions.some(
@@ -261,13 +298,15 @@ export function App() {
         project: nextProject,
         sources: [],
         onlyLegacyDuplicates:
-          next === "opencode" || next === "all"
+          next === "opencode" || next === "cursor" || next === "all"
             ? prev.onlyLegacyDuplicates
             : false,
         roleFilter:
           next === "claude-code"
             ? "all"
-            : next === "opencode" && prev.roleFilter === "guardian"
+            : next !== "codex" &&
+              next !== "all" &&
+              prev.roleFilter === "guardian"
             ? "all"
             : prev.roleFilter,
         archivedFilter: next === "claude-code" ? "all" : prev.archivedFilter,
@@ -305,8 +344,6 @@ export function App() {
     return filterSessions(scan.sessions, effectiveFilter);
   }, [scan, effectiveFilter]);
 
-  // Projects view groups all sessions matching active agent/date/role/size/search filters
-  // (ignoring only the single-project dropdown filter so all matching projects stay visible).
   const projectsViewSummaries = useMemo(() => {
     if (!scan) return [];
     const baseSessions = filterSessions(scan.sessions, {
@@ -366,7 +403,6 @@ export function App() {
     [activeAgent, filter]
   );
 
-  // Track Shift key state for live range-selection preview and text-select prevention
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Shift") setShiftHeld(true);
@@ -385,9 +421,15 @@ export function App() {
     };
   }, []);
 
-  // Keyboard navigation & Shift-range selection across the session table
   useEffect(() => {
-    if (deleteOpen || maintenanceOpen || viewMode !== "sessions") return;
+    if (
+      deleteOpen ||
+      maintenanceOpen ||
+      pathsModalOpen ||
+      viewMode !== "sessions"
+    ) {
+      return;
+    }
 
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -403,9 +445,7 @@ export function App() {
         target && (target.tagName === "BUTTON" || target.tagName === "A");
 
       if (e.key === "Escape") {
-        if (pathsPanelOpen) {
-          setPathsPanelOpen(false);
-        } else if (peekKey) {
+        if (peekKey) {
           setPeekKey(null);
         } else if (selection.selected.size > 0) {
           setSelection((prev) => clearSelectionState(prev));
@@ -465,8 +505,8 @@ export function App() {
   }, [
     deleteOpen,
     maintenanceOpen,
+    pathsModalOpen,
     viewMode,
-    pathsPanelOpen,
     peekKey,
     selection,
     orderedFilteredKeys,
@@ -535,7 +575,10 @@ export function App() {
 
   const handleRecheckProcesses = async () => {
     try {
-      const res = await fetchRunningProcesses({ claudeDir });
+      const res = await fetchRunningProcesses({
+        claudeDir: dirs.claudeDir,
+        grokDir: dirs.grokDir,
+      });
       const activeSet = new Set(res.activeClaudeSessionIds);
       setScan((prev) =>
         prev
@@ -554,6 +597,18 @@ export function App() {
                 ...prev.codexOverview,
                 runningProcesses: res.codexProcesses,
               },
+              deepseekOverview: {
+                ...prev.deepseekOverview,
+                runningProcesses: res.deepseekProcesses,
+              },
+              cursorOverview: {
+                ...prev.cursorOverview,
+                runningProcesses: res.cursorProcesses,
+              },
+              antigravityOverview: {
+                ...prev.antigravityOverview,
+                runningProcesses: res.antigravityProcesses,
+              },
               agents: {
                 ...prev.agents,
                 opencode: {
@@ -567,6 +622,18 @@ export function App() {
                 codex: {
                   ...prev.agents.codex,
                   runningCount: res.codexProcesses.length,
+                },
+                "deepseek-harness": {
+                  ...prev.agents["deepseek-harness"],
+                  runningCount: res.deepseekProcesses.length,
+                },
+                cursor: {
+                  ...prev.agents.cursor,
+                  runningCount: res.cursorProcesses.length,
+                },
+                antigravity: {
+                  ...prev.agents.antigravity,
+                  runningCount: res.antigravityProcesses.length,
                 },
               },
               sessions: prev.sessions.map((s) =>
@@ -600,14 +667,17 @@ export function App() {
           keys: Array.from(activeDeleteKeys),
           ...opts,
         },
-        { opencodeDir, claudeDir, codexDir }
+        dirs
       );
       const dbSaved = Math.max(0, res.dbBytesBefore - res.dbBytesAfter);
       const totalSaved =
         dbSaved +
         res.jsonBytesFreed +
         (res.claudeBytesFreed ?? 0) +
-        (res.codexBytesFreed ?? 0);
+        (res.codexBytesFreed ?? 0) +
+        (res.deepseekBytesFreed ?? 0) +
+        (res.cursorBytesFreed ?? 0) +
+        (res.antigravityBytesFreed ?? 0);
       const verb = res.mode === "prune_bloat" ? "Pruned bloat from" : "Removed";
       const parts: string[] = [
         `${verb} ${res.deletedKeys.length} session${
@@ -630,6 +700,9 @@ export function App() {
         res.backupPath,
         res.claudeBackupPath,
         res.codexBackupPath,
+        res.deepseekBackupPath,
+        res.cursorBackupPath,
+        res.antigravityBackupPath,
       ]
         .filter(
           (v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx
@@ -652,7 +725,7 @@ export function App() {
         setSelection((prev) => clearSelectionState(prev));
       }
       setDeleteTargetKeys(null);
-      await loadWorkspace({ opencodeDir, claudeDir, codexDir });
+      await loadWorkspace(dirs);
     } catch (err) {
       setNotice({
         kind: "error",
@@ -676,7 +749,7 @@ export function App() {
     try {
       const res = await postMaintenance(
         { action, createBackup, forceWhileRunning },
-        { opencodeDir, claudeDir, codexDir }
+        dirs
       );
       setNotice({
         kind: "success",
@@ -687,7 +760,7 @@ export function App() {
           ? `Backup saved to ${res.backupPath}`
           : undefined,
       });
-      await loadWorkspace({ opencodeDir, claudeDir, codexDir });
+      await loadWorkspace(dirs);
     } catch (err) {
       setNotice({
         kind: "error",
@@ -702,10 +775,7 @@ export function App() {
   const handleDeleteBackups = async (names: string[], agent: AgentId) => {
     setBackupsBusy(true);
     try {
-      const res = await postDeleteBackups(
-        { names, agent },
-        { opencodeDir, claudeDir, codexDir }
-      );
+      const res = await postDeleteBackups({ names, agent }, dirs);
       const count = res.deletedNames.length;
       setNotice({
         kind: "success",
@@ -715,7 +785,7 @@ export function App() {
         detail:
           res.warnings.length > 0 ? res.warnings.join(" · ") : undefined,
       });
-      await loadWorkspace({ opencodeDir, claudeDir, codexDir });
+      await loadWorkspace(dirs);
     } catch (err) {
       setNotice({
         kind: "error",
@@ -739,35 +809,59 @@ export function App() {
   const opencodeRunningCount = scan?.overview.runningProcesses.length ?? 0;
   const claudeActiveCount = scan?.claudeOverview.activeSessionIds.length ?? 0;
   const codexRunningCount = scan?.codexOverview.runningProcesses.length ?? 0;
+  const deepseekRunningCount =
+    scan?.deepseekOverview.runningProcesses.length ?? 0;
+  const cursorRunningCount = scan?.cursorOverview.runningProcesses.length ?? 0;
+  const agyRunningCount =
+    (scan?.antigravityOverview.runningProcesses.length ?? 0) +
+    (scan?.antigravityOverview.activeSessionIds.length ?? 0);
   const anyRunning =
-    opencodeRunningCount > 0 || claudeActiveCount > 0 || codexRunningCount > 0;
+    opencodeRunningCount > 0 ||
+    claudeActiveCount > 0 ||
+    codexRunningCount > 0 ||
+    deepseekRunningCount > 0 ||
+    cursorRunningCount > 0 ||
+    agyRunningCount > 0;
 
   const runningSummaryLabel = useMemo(() => {
     const parts: string[] = [];
     if (opencodeRunningCount > 0) parts.push(`OpenCode (${opencodeRunningCount})`);
     if (claudeActiveCount > 0) parts.push(`Claude (${claudeActiveCount})`);
     if (codexRunningCount > 0) parts.push(`Codex (${codexRunningCount})`);
+    if (deepseekRunningCount > 0) parts.push(`DSH (${deepseekRunningCount})`);
+    if (cursorRunningCount > 0) parts.push(`Cursor (${cursorRunningCount})`);
+    if (agyRunningCount > 0) {
+      const liveCount = scan?.antigravityOverview.activeSessionIds.length ?? 0;
+      parts.push(
+        liveCount > 0
+          ? `Antigravity (${liveCount} live)`
+          : `Antigravity (${scan?.antigravityOverview.runningProcesses.length ?? 0})`
+      );
+    }
     return parts.join(" · ");
-  }, [opencodeRunningCount, claudeActiveCount, codexRunningCount]);
+  }, [
+    opencodeRunningCount,
+    claudeActiveCount,
+    codexRunningCount,
+    deepseekRunningCount,
+    cursorRunningCount,
+    agyRunningCount,
+    scan?.antigravityOverview.activeSessionIds.length,
+    scan?.antigravityOverview.runningProcesses.length,
+  ]);
 
-  const activePathPillLabel = useMemo(() => {
-    if (activeAgent === "opencode") return shortenPath(opencodeDir || null);
-    if (activeAgent === "claude-code") return shortenPath(claudeDir || null);
-    if (activeAgent === "codex") return shortenPath(codexDir || null);
-    const availableCount = scan
-      ? Object.values(scan.agents).filter((a) => a.available).length
-      : 3;
-    return `Paths (${availableCount}/3 detected)`;
-  }, [activeAgent, opencodeDir, claudeDir, codexDir, scan]);
+  const detectedCount = scan
+    ? AGENT_ORDER.filter((id) => scan.agents[id]?.available).length
+    : 0;
 
   return (
     <div className="min-h-screen bg-zinc-50 text-zinc-900 transition-colors duration-200 dark:bg-zinc-950 dark:text-zinc-100">
-      {/* Sleek Single-Row Top Header */}
+      {/* Slim Focused Single-Row Top Header */}
       <header className="sticky top-0 z-30 border-b border-zinc-200/90 bg-white/85 backdrop-blur-md dark:border-zinc-800/80 dark:bg-zinc-950/85">
-        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
+        <div className="mx-auto flex max-w-[1720px] flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-5">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500/20 to-indigo-500/15 text-amber-600 ring-1 ring-amber-500/30 dark:from-amber-500/20 dark:to-indigo-500/15 dark:text-amber-400 dark:ring-amber-400/25">
-              <Layers className="h-[18px] w-[18px]" strokeWidth={2} />
+            <div className="flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500/20 to-teal-500/20 text-amber-600 ring-1 ring-amber-500/30 dark:from-amber-500/20 dark:to-teal-500/20 dark:text-amber-400 dark:ring-amber-400/25">
+              <Layers className="h-[17px] w-[17px]" strokeWidth={2} />
             </div>
             <div>
               <div className="flex items-center gap-2">
@@ -775,47 +869,34 @@ export function App() {
                   TrajPrune
                 </h1>
                 {demoMode && (
-                  <span className="rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300">
+                  <span className="rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300">
                     DEMO
                   </span>
                 )}
               </div>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Inspect, filter, and safely prune OpenCode, Claude Code &amp;
-                Codex sessions
+              <p className="hidden text-xs text-zinc-500 dark:text-zinc-400 sm:block">
+                Inspect, filter, and safely prune local AI coding agent
+                trajectories
               </p>
             </div>
           </div>
 
-          {/* Right Utilities: Collapsible Storage Paths + Refresh + Theme + Running Guard */}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setPathsPanelOpen((v) => !v)}
-              aria-expanded={pathsPanelOpen}
-              title="Configure OpenCode, Claude Code, and Codex storage directories"
-              className={`inline-flex h-8.5 items-center gap-1.5 rounded-lg border px-2.5 font-mono text-xs transition active:scale-[0.98] ${
-                pathsPanelOpen
-                  ? "border-amber-400 bg-amber-50 text-amber-900 dark:border-amber-500/50 dark:bg-amber-500/15 dark:text-amber-200"
-                  : "border-zinc-300 bg-white text-zinc-700 shadow-2xs hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:shadow-none dark:hover:bg-zinc-800"
-              }`}
+              onClick={() => setPathsModalOpen(true)}
+              title="Configure agent storage directories"
+              className="hidden h-8.5 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 font-mono text-xs text-zinc-700 shadow-2xs transition hover:bg-zinc-100 active:scale-[0.98] dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:shadow-none dark:hover:bg-zinc-800 sm:inline-flex"
             >
               <FolderOpen className="h-3.5 w-3.5 shrink-0 opacity-75" />
-              <span className="max-w-[200px] truncate">
-                {activePathPillLabel}
+              <span>
+                Paths ({detectedCount}/{AGENT_ORDER.length})
               </span>
-              <ChevronDown
-                className={`h-3.5 w-3.5 shrink-0 opacity-60 transition-transform duration-150 ${
-                  pathsPanelOpen ? "rotate-180" : ""
-                }`}
-              />
             </button>
 
             <button
               type="button"
-              onClick={() =>
-                loadWorkspace({ opencodeDir, claudeDir, codexDir })
-              }
+              onClick={() => loadWorkspace(dirs)}
               disabled={loading}
               title="Rescan all agent storage directories"
               aria-label="Rescan all agent storage directories"
@@ -828,7 +909,7 @@ export function App() {
 
             <div className="hidden h-5 w-px bg-zinc-200 dark:bg-zinc-800 sm:block" />
 
-            {/* Segmented Light / Dark Switcher */}
+            {/* Light / Dark Switcher */}
             <div
               role="group"
               aria-label="Color theme"
@@ -867,8 +948,12 @@ export function App() {
             <button
               type="button"
               onClick={handleRecheckProcesses}
-              title="Click to re-check running OpenCode, Claude Code, and Codex processes"
-              className={`inline-flex h-8.5 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition active:scale-[0.98] ${
+              title={
+                anyRunning
+                  ? `Running/active: ${runningSummaryLabel}. Click to re-check.`
+                  : "All monitored agents idle. Click to re-check."
+              }
+              className={`inline-flex h-8.5 max-w-[260px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition active:scale-[0.98] ${
                 anyRunning
                   ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100/80 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/15"
                   : "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100/80 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/15"
@@ -876,156 +961,27 @@ export function App() {
             >
               {anyRunning ? (
                 <>
-                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500 dark:bg-amber-400" />
-                  <AlertTriangle className="h-3.5 w-3.5" />
-                  <span>{runningSummaryLabel}</span>
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500 dark:bg-amber-400" />
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">{runningSummaryLabel}</span>
                 </>
               ) : (
                 <>
-                  <ShieldCheck className="h-3.5 w-3.5" />
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
                   <span>Safe to edit</span>
                 </>
               )}
             </button>
           </div>
         </div>
-
-        {/* Collapsible Storage Paths Configuration Bar */}
-        {pathsPanelOpen && (
-          <div className="animate-occ-slide-down border-t border-zinc-200/90 bg-zinc-50/95 dark:border-zinc-800/80 dark:bg-zinc-900/90">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                setPathsPanelOpen(false);
-                loadWorkspace({
-                  opencodeDir: opencodeDirInput,
-                  claudeDir: claudeDirInput,
-                  codexDir: codexDirInput,
-                });
-              }}
-              className="mx-auto max-w-[1600px] px-4 py-3.5 sm:px-5"
-            >
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                <label className="block">
-                  <span className="mb-1 flex items-center justify-between text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span
-                        className={`h-2 w-2 rounded-full ${
-                          scan?.agents.opencode.available
-                            ? "bg-emerald-500"
-                            : "bg-zinc-400"
-                        }`}
-                      />
-                      OpenCode Directory
-                    </span>
-                    <span className="font-mono text-[10px] text-zinc-500">
-                      --opencode-dir
-                    </span>
-                  </span>
-                  <input
-                    type="text"
-                    value={opencodeDirInput}
-                    onChange={(e) => setOpencodeDirInput(e.target.value)}
-                    placeholder="~/.local/share/opencode"
-                    className="h-8.5 w-full rounded-lg border border-zinc-300 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-emerald-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
-                  />
-                </label>
-
-                <label className="block">
-                  <span className="mb-1 flex items-center justify-between text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span
-                        className={`h-2 w-2 rounded-full ${
-                          scan?.agents["claude-code"].available
-                            ? "bg-orange-500"
-                            : "bg-zinc-400"
-                        }`}
-                      />
-                      Claude Code Directory
-                    </span>
-                    <span className="font-mono text-[10px] text-zinc-500">
-                      --claude-dir
-                    </span>
-                  </span>
-                  <input
-                    type="text"
-                    value={claudeDirInput}
-                    onChange={(e) => setClaudeDirInput(e.target.value)}
-                    placeholder="~/.claude"
-                    className="h-8.5 w-full rounded-lg border border-zinc-300 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-orange-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
-                  />
-                </label>
-
-                <label className="block">
-                  <span className="mb-1 flex items-center justify-between text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span
-                        className={`h-2 w-2 rounded-full ${
-                          scan?.agents.codex.available
-                            ? "bg-indigo-500"
-                            : "bg-zinc-400"
-                        }`}
-                      />
-                      Codex Directory
-                    </span>
-                    <span className="font-mono text-[10px] text-zinc-500">
-                      --codex-dir
-                    </span>
-                  </span>
-                  <input
-                    type="text"
-                    value={codexDirInput}
-                    onChange={(e) => setCodexDirInput(e.target.value)}
-                    placeholder="~/.codex"
-                    className="h-8.5 w-full rounded-lg border border-zinc-300 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
-                  />
-                </label>
-              </div>
-
-              <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpencodeDirInput(defaultDirs.opencode);
-                    setClaudeDirInput(defaultDirs.claude);
-                    setCodexDirInput(defaultDirs.codex);
-                  }}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 text-xs font-medium text-zinc-600 transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  Reset defaults
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpencodeDirInput(opencodeDir);
-                    setClaudeDirInput(claudeDir);
-                    setCodexDirInput(codexDir);
-                    setPathsPanelOpen(false);
-                  }}
-                  className="h-8 rounded-lg border border-zinc-300 bg-white px-3 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
-                >
-                  Apply &amp; Rescan
-                </button>
-              </div>
-            </form>
-          </div>
-        )}
       </header>
 
-      <main className="mx-auto max-w-[1600px] space-y-4 px-4 py-5 sm:px-5">
+      <main className="mx-auto max-w-[1720px] px-4 py-4 sm:px-5">
         {/* Toast Notice */}
         {notice && (
           <div
             role="status"
-            className={`animate-occ-slide-down flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-[13px] shadow-xs ${
+            className={`animate-occ-slide-down mb-4 flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-[13px] shadow-xs ${
               notice.kind === "success"
                 ? "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-200"
                 : "border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-200"
@@ -1058,7 +1014,7 @@ export function App() {
         )}
 
         {scanError && (
-          <div className="animate-occ-slide-down rounded-xl border border-rose-300 bg-rose-50 p-4 text-[13px] text-rose-900 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-200">
+          <div className="animate-occ-slide-down mb-4 rounded-xl border border-rose-300 bg-rose-50 p-4 text-[13px] text-rose-900 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-200">
             <div className="font-semibold">Unable to scan agent storage</div>
             <div className="mt-1 font-mono text-xs">{scanError}</div>
           </div>
@@ -1068,7 +1024,10 @@ export function App() {
           <div className="animate-occ-fade space-y-4">
             <div className="flex items-center gap-2 text-[13px] font-medium text-zinc-500 dark:text-zinc-400">
               <Loader2 className="h-4 w-4 animate-spin text-amber-500" />
-              <span>Scanning OpenCode, Claude Code &amp; Codex storage…</span>
+              <span>
+                Scanning OpenCode, Claude Code, Codex, DeepSeek, Cursor &amp;
+                Antigravity storage…
+              </span>
             </div>
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
               {[0, 1, 2, 3].map((i) => (
@@ -1086,328 +1045,192 @@ export function App() {
               <div className="occ-skeleton h-8 w-full max-w-2xl rounded-lg" />
               <div className="occ-skeleton mt-3 h-8 w-full rounded-lg" />
             </div>
-            <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900/50">
-              <div className="border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
-                <div className="occ-skeleton h-5 w-64 rounded" />
-              </div>
-              <div className="divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
-                {[0, 1, 2, 3, 4, 5].map((r) => (
-                  <div key={r} className="flex items-center gap-4 px-4 py-3.5">
-                    <div className="occ-skeleton h-4 w-4 rounded" />
-                    <div className="flex-1 space-y-2">
-                      <div className="occ-skeleton h-4 w-2/5 rounded" />
-                      <div className="occ-skeleton h-3 w-1/4 rounded" />
-                    </div>
-                    <div className="occ-skeleton h-5 w-20 rounded-md" />
-                    <div className="occ-skeleton h-4 w-16 rounded" />
-                    <div className="occ-skeleton h-4 w-24 rounded" />
-                  </div>
-                ))}
-              </div>
-            </div>
           </div>
         )}
 
         {scan && (
-          <>
-            {/* 4-Tab Agent Switcher */}
-            <div
-              role="tablist"
-              aria-label="Coding agents"
-              className="flex flex-wrap items-center justify-between gap-3"
-            >
-              <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-zinc-200 bg-white p-1 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80 dark:shadow-none">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeAgent === "all"}
-                  onClick={() => handleSelectAgent("all")}
-                  className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-[13px] font-medium transition ${
-                    activeAgent === "all"
-                      ? "bg-zinc-900 text-white shadow-xs dark:bg-zinc-100 dark:text-zinc-950"
-                      : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                  }`}
-                >
-                  <LayoutGrid className="h-3.5 w-3.5" />
-                  <span>All Agents</span>
-                  <span
-                    className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums ${
-                      activeAgent === "all"
-                        ? "bg-white/15 text-white dark:bg-zinc-900/15 dark:text-zinc-950"
-                        : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
-                    }`}
-                  >
-                    {scan.sessions.length.toLocaleString()}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeAgent === "opencode"}
-                  onClick={() => handleSelectAgent("opencode")}
-                  className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-[13px] font-medium transition ${
-                    activeAgent === "opencode"
-                      ? "bg-emerald-600 text-white shadow-xs dark:bg-emerald-500 dark:text-zinc-950"
-                      : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                  }`}
-                >
-                  <Layers className="h-3.5 w-3.5" />
-                  <span>OpenCode</span>
-                  <span
-                    className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums ${
-                      activeAgent === "opencode"
-                        ? "bg-white/20 text-white dark:bg-zinc-950/15 dark:text-zinc-950"
-                        : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
-                    }`}
-                  >
-                    {scan.agents.opencode.sessionCount.toLocaleString()} ·{" "}
-                    {formatBytes(scan.agents.opencode.totalBytes)}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeAgent === "claude-code"}
-                  onClick={() => handleSelectAgent("claude-code")}
-                  className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-[13px] font-medium transition ${
-                    activeAgent === "claude-code"
-                      ? "bg-orange-600 text-white shadow-xs dark:bg-orange-500 dark:text-zinc-950"
-                      : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                  }`}
-                >
-                  <Terminal className="h-3.5 w-3.5" />
-                  <span>Claude Code</span>
-                  <span
-                    className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums ${
-                      activeAgent === "claude-code"
-                        ? "bg-white/20 text-white dark:bg-zinc-950/15 dark:text-zinc-950"
-                        : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
-                    }`}
-                  >
-                    {scan.agents["claude-code"].sessionCount.toLocaleString()} ·{" "}
-                    {formatBytes(scan.agents["claude-code"].totalBytes)}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeAgent === "codex"}
-                  onClick={() => handleSelectAgent("codex")}
-                  className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-[13px] font-medium transition ${
-                    activeAgent === "codex"
-                      ? "bg-indigo-600 text-white shadow-xs dark:bg-indigo-500 dark:text-white"
-                      : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                  }`}
-                >
-                  <Cpu className="h-3.5 w-3.5" />
-                  <span>Codex</span>
-                  <span
-                    className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums ${
-                      activeAgent === "codex"
-                        ? "bg-white/20 text-white"
-                        : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
-                    }`}
-                  >
-                    {scan.agents.codex.sessionCount.toLocaleString()} ·{" "}
-                    {formatBytes(scan.agents.codex.totalBytes)}
-                  </span>
-                </button>
-              </div>
-
-              {/* Workspace View Switcher: Sessions vs Projects */}
-              <div
-                role="tablist"
-                aria-label="Workspace view"
-                className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 bg-white p-1 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80 dark:shadow-none"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={viewMode === "sessions"}
-                  onClick={() => setViewMode("sessions")}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium transition ${
-                    viewMode === "sessions"
-                      ? "bg-zinc-900 text-white shadow-xs dark:bg-zinc-100 dark:text-zinc-950"
-                      : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                  }`}
-                >
-                  <List className="h-3.5 w-3.5" />
-                  <span>Sessions</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={viewMode === "projects"}
-                  onClick={() => {
-                    setViewMode("projects");
-                    setPeekKey(null);
-                  }}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium transition ${
-                    viewMode === "projects"
-                      ? "bg-amber-600 text-white shadow-xs dark:bg-amber-500 dark:text-zinc-950"
-                      : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                  }`}
-                >
-                  <FolderKanban className="h-3.5 w-3.5" />
-                  <span>Projects</span>
-                  <span
-                    className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums ${
-                      viewMode === "projects"
-                        ? "bg-white/20 text-white dark:bg-zinc-950/15 dark:text-zinc-950"
-                        : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
-                    }`}
-                  >
-                    {projectsViewSummaries.length}
-                  </span>
-                  {missingProjectCount > 0 && viewMode !== "projects" && (
-                    <span
-                      title={`${missingProjectCount} project folder${
-                        missingProjectCount === 1 ? "" : "s"
-                      } missing on disk`}
-                      className="rounded-md bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
-                    >
-                      {missingProjectCount} missing
-                    </span>
-                  )}
-                </button>
-              </div>
-            </div>
-
-            <StorageOverviewCards
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
+            {/* Scalable Adaptive Agent Navigation Sidebar (desktop) + Horizontal Strip (mobile) */}
+            <AgentSidebar
+              scan={scan}
               activeAgent={activeAgent}
-              overview={scan.overview}
-              claudeOverview={scan.claudeOverview}
-              codexOverview={scan.codexOverview}
-              agents={scan.agents}
-              activeSources={filter.sources ?? []}
-              activeRoleFilter={filter.roleFilter ?? "all"}
+              viewMode={viewMode}
+              collapsed={sidebarCollapsed}
+              projectsCount={projectsViewSummaries.length}
+              missingProjectCount={missingProjectCount}
               onSelectAgent={handleSelectAgent}
-              onToggleSource={handleToggleOverviewSource}
-              onToggleRoleFilter={(role) =>
-                setFilter((prev) => ({ ...prev, roleFilter: role }))
-              }
+              onSelectView={(next) => {
+                setViewMode(next);
+                if (next === "projects") setPeekKey(null);
+              }}
+              onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
               onOpenMaintenance={handleOpenMaintenance}
-              onFilterLegacyDuplicates={() =>
-                setFilter((prev) => ({
-                  ...prev,
-                  onlyLegacyDuplicates: !prev.onlyLegacyDuplicates,
-                }))
-              }
+              onOpenPaths={() => setPathsModalOpen(true)}
             />
 
-            <FilterBar
-              activeAgent={activeAgent}
-              filter={filter}
-              projects={scopedProjects}
-              migratedLegacyCount={scan.overview.migratedLegacyCount}
-              codexGuardianCount={scan.codexOverview.guardianReviewCount}
-              hasCodexJsonl={scan.overview.sources["codex-jsonl"].sessionCount > 0}
-              onChange={setFilter}
-              onReset={() => setFilter(INITIAL_FILTER)}
-            />
-
-            {/* Main Workspace: Projects View or Split Sessions Table + Peek Drawer */}
-            {viewMode === "projects" ? (
-              <ProjectsTable
-                projects={projectsViewSummaries}
-                activeProjectFilter={filter.project ?? null}
-                hasActiveFilters={hasActiveNonProjectFilters}
-                shiftHeld={shiftHeld}
-                onInspectProject={(projectKey) => {
-                  setFilter((prev) => ({ ...prev, project: projectKey }));
-                  setViewMode("sessions");
-                }}
-                onCleanSessions={(sessionKeys, mode) => {
-                  if (sessionKeys.length === 0) return;
-                  setDeleteTargetKeys(new Set(sessionKeys));
-                  setDeleteInitialMode(mode);
-                  setDeleteOpen(true);
-                }}
+            {/* Main Content Column */}
+            <div className="min-w-0 flex-1 space-y-4">
+              <StorageOverviewCards
+                activeAgent={activeAgent}
+                overview={scan.overview}
+                claudeOverview={scan.claudeOverview}
+                codexOverview={scan.codexOverview}
+                deepseekOverview={scan.deepseekOverview}
+                cursorOverview={scan.cursorOverview}
+                antigravityOverview={scan.antigravityOverview}
+                agents={scan.agents}
+                activeSources={filter.sources ?? []}
+                activeRoleFilter={filter.roleFilter ?? "all"}
+                onSelectAgent={handleSelectAgent}
+                onToggleSource={handleToggleOverviewSource}
+                onToggleRoleFilter={(role) =>
+                  setFilter((prev) => ({ ...prev, roleFilter: role }))
+                }
+                onOpenMaintenance={handleOpenMaintenance}
+                onFilterLegacyDuplicates={() =>
+                  setFilter((prev) => ({
+                    ...prev,
+                    onlyLegacyDuplicates: !prev.onlyLegacyDuplicates,
+                  }))
+                }
               />
-            ) : (
-              <div
-                className={`grid gap-4 ${
-                  peekKey ? "grid-cols-1 lg:grid-cols-12" : "grid-cols-1"
-                }`}
-              >
-                <div className={peekKey ? "lg:col-span-7" : ""}>
-                  <SessionTable
-                    sessions={filteredSessions}
-                    totalCount={agentScopedSessions.length}
-                    filterKey={tableFilterKey}
-                    selectedKeys={selectedKeys}
-                    selectedBytes={selectedBytes}
-                    anchorKey={selection.anchorKey}
-                    focusKey={selection.focusKey}
-                    anchorMode={selection.anchorMode}
-                    shiftHeld={shiftHeld}
-                    activePeekKey={peekKey}
-                    compact={Boolean(peekKey)}
-                    sortBy={filter.sortBy ?? "timeUpdated"}
-                    sortDir={filter.sortDir ?? "desc"}
-                    onSort={handleSort}
-                    onToggleSelect={handleToggleSelect}
-                    onRowClick={handleRowClick}
-                    onSelectAllFiltered={() =>
-                      setSelection((prev) =>
-                        selectKeysInView(prev, orderedFilteredKeys)
-                      )
-                    }
-                    onUnselectAllFiltered={() =>
-                      setSelection((prev) =>
-                        deselectKeysInView(prev, orderedFilteredKeys)
-                      )
-                    }
-                    onClearSelection={() =>
-                      setSelection((prev) => clearSelectionState(prev))
-                    }
-                    onInvertSelection={() =>
-                      setSelection((prev) =>
-                        invertSelectionKeys(prev, orderedFilteredKeys)
-                      )
-                    }
-                    onPeek={(k) => {
-                      setSelection((prev) => ({ ...prev, focusKey: k }));
-                      setPeekKey(k);
-                    }}
-                    onRequestDelete={() => {
-                      setDeleteTargetKeys(null);
-                      setDeleteInitialMode("delete");
-                      setDeleteOpen(true);
-                    }}
-                  />
-                </div>
 
-                {peekKey && (
-                  <div className="animate-occ-drawer h-[calc(100vh-5.75rem)] lg:sticky lg:top-[4.75rem] lg:col-span-5">
-                    <SessionPeekDrawer
-                      detail={peekDetail}
-                      loading={peekLoading}
-                      error={peekError}
-                      dataDir={opencodeDir}
-                      claudeDir={claudeDir}
-                      codexDir={codexDir}
-                      selected={selectedKeys.has(peekKey)}
-                      onToggleSelect={() =>
-                        handleToggleSelect(
-                          peekKey,
-                          false,
-                          filteredSessions.map((s) => s.key)
+              <FilterBar
+                activeAgent={activeAgent}
+                filter={filter}
+                projects={scopedProjects}
+                sourcesStats={scan.overview.sources}
+                migratedLegacyCount={
+                  activeAgent === "cursor"
+                    ? scan.cursorOverview.migratedDuplicateCount
+                    : activeAgent === "opencode"
+                    ? scan.overview.migratedLegacyCount
+                    : scan.overview.migratedLegacyCount +
+                      scan.cursorOverview.migratedDuplicateCount
+                }
+                codexGuardianCount={scan.codexOverview.guardianReviewCount}
+                hasCodexJsonl={
+                  scan.overview.sources["codex-jsonl"].sessionCount > 0
+                }
+                onChange={setFilter}
+                onReset={() => setFilter(INITIAL_FILTER)}
+              />
+
+              {/* Main Workspace: Projects View or Split Sessions Table + Peek Drawer */}
+              {viewMode === "projects" ? (
+                <ProjectsTable
+                  projects={projectsViewSummaries}
+                  activeProjectFilter={filter.project ?? null}
+                  hasActiveFilters={hasActiveNonProjectFilters}
+                  shiftHeld={shiftHeld}
+                  onInspectProject={(projectKey) => {
+                    setFilter((prev) => ({ ...prev, project: projectKey }));
+                    setViewMode("sessions");
+                  }}
+                  onCleanSessions={(sessionKeys, mode) => {
+                    if (sessionKeys.length === 0) return;
+                    setDeleteTargetKeys(new Set(sessionKeys));
+                    setDeleteInitialMode(mode);
+                    setDeleteOpen(true);
+                  }}
+                />
+              ) : (
+                <div
+                  className={`grid gap-4 ${
+                    peekKey ? "grid-cols-1 xl:grid-cols-12" : "grid-cols-1"
+                  }`}
+                >
+                  <div className={peekKey ? "xl:col-span-7" : ""}>
+                    <SessionTable
+                      sessions={filteredSessions}
+                      totalCount={agentScopedSessions.length}
+                      filterKey={tableFilterKey}
+                      selectedKeys={selectedKeys}
+                      selectedBytes={selectedBytes}
+                      anchorKey={selection.anchorKey}
+                      focusKey={selection.focusKey}
+                      anchorMode={selection.anchorMode}
+                      shiftHeld={shiftHeld}
+                      activePeekKey={peekKey}
+                      compact={Boolean(peekKey)}
+                      sortBy={filter.sortBy ?? "timeUpdated"}
+                      sortDir={filter.sortDir ?? "desc"}
+                      onSort={handleSort}
+                      onToggleSelect={handleToggleSelect}
+                      onRowClick={handleRowClick}
+                      onSelectAllFiltered={() =>
+                        setSelection((prev) =>
+                          selectKeysInView(prev, orderedFilteredKeys)
                         )
                       }
-                      onPeekKey={(nextKey) => setPeekKey(nextKey)}
-                      onClose={() => setPeekKey(null)}
+                      onUnselectAllFiltered={() =>
+                        setSelection((prev) =>
+                          deselectKeysInView(prev, orderedFilteredKeys)
+                        )
+                      }
+                      onClearSelection={() =>
+                        setSelection((prev) => clearSelectionState(prev))
+                      }
+                      onInvertSelection={() =>
+                        setSelection((prev) =>
+                          invertSelectionKeys(prev, orderedFilteredKeys)
+                        )
+                      }
+                      onPeek={(k) => {
+                        setSelection((prev) => ({ ...prev, focusKey: k }));
+                        setPeekKey(k);
+                      }}
+                      onRequestDelete={() => {
+                        setDeleteTargetKeys(null);
+                        setDeleteInitialMode("delete");
+                        setDeleteOpen(true);
+                      }}
                     />
                   </div>
-                )}
-              </div>
-            )}
-          </>
+
+                  {peekKey && (
+                    <div className="animate-occ-drawer h-[calc(100vh-5.5rem)] xl:sticky xl:top-[4.5rem] xl:col-span-5">
+                      <SessionPeekDrawer
+                        detail={peekDetail}
+                        loading={peekLoading}
+                        error={peekError}
+                        dataDir={dirs.opencodeDir}
+                        claudeDir={dirs.claudeDir}
+                        codexDir={dirs.codexDir}
+                        dshDir={dirs.dshDir}
+                        cursorDir={dirs.cursorDir}
+                        cursorAppDir={dirs.cursorAppDir}
+                        grokDir={dirs.grokDir}
+                        antigravityDir={dirs.antigravityDir}
+                        selected={selectedKeys.has(peekKey)}
+                        onToggleSelect={() =>
+                          handleToggleSelect(
+                            peekKey,
+                            false,
+                            filteredSessions.map((s) => s.key)
+                          )
+                        }
+                        onPeekKey={(nextKey) => setPeekKey(nextKey)}
+                        onClose={() => setPeekKey(null)}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
         )}
       </main>
+
+      <StoragePathsModal
+        open={pathsModalOpen}
+        scan={scan}
+        currentDirs={dirs}
+        defaultDirs={defaultDirs}
+        loading={loading}
+        onApply={(next) => loadWorkspace(next)}
+        onClose={() => setPathsModalOpen(false)}
+      />
 
       {scan && (
         <>
@@ -1418,6 +1241,11 @@ export function App() {
             selectedKeys={activeDeleteKeys}
             opencodeRunningProcesses={scan.overview.runningProcesses}
             codexRunningProcesses={scan.codexOverview.runningProcesses}
+            deepseekRunningProcesses={scan.deepseekOverview.runningProcesses}
+            cursorRunningProcesses={scan.cursorOverview.runningProcesses}
+            antigravityRunningProcesses={
+              scan.antigravityOverview.runningProcesses
+            }
             busy={deleteBusy}
             onRecheckProcesses={handleRecheckProcesses}
             onConfirm={handleConfirmDelete}
@@ -1432,6 +1260,9 @@ export function App() {
             overview={scan.overview}
             claudeOverview={scan.claudeOverview}
             codexOverview={scan.codexOverview}
+            deepseekOverview={scan.deepseekOverview}
+            cursorOverview={scan.cursorOverview}
+            antigravityOverview={scan.antigravityOverview}
             busyAction={maintenanceBusy}
             backupsBusy={backupsBusy}
             onRecheckProcesses={handleRecheckProcesses}

@@ -104,38 +104,56 @@ jobs:
             import fs from "node:fs";
             import os from "node:os";
             import path from "node:path";
-            import { createClaudeDemoFixture, createCodexDemoFixture, createDemoFixture } from "./src/server/fixtures.ts";
+            import { createAntigravityDemoFixture, createClaudeDemoFixture, createCodexDemoFixture, createCursorDemoFixture, createDeepSeekDemoFixture, createDemoFixture } from "./src/server/fixtures.ts";
             import { scanWorkspace, peekSession, deleteSessions } from "./src/server/scanner.ts";
             const root = fs.mkdtempSync(path.join(os.tmpdir(), "ac-ci-bun-"));
             const ocDir = path.join(root, "opencode");
             const ccDir = path.join(root, "claude");
             const cxDir = path.join(root, "codex");
+            const dshDir = path.join(root, "dsh");
+            const cursorDir = path.join(root, "cursor-home");
+            const cursorAppDir = path.join(root, "cursor-app");
+            const grokDir = path.join(root, "grok-home");
+            const antigravityDir = path.join(root, "antigravity");
+            const extra = { dshDir, cursorDir, cursorAppDir, grokDir, antigravityDir };
             try {
               await createDemoFixture(ocDir);
               await createClaudeDemoFixture(ccDir);
               await createCodexDemoFixture(cxDir);
-              const scan = await scanWorkspace(ocDir, ccDir, cxDir);
+              await createDeepSeekDemoFixture(dshDir);
+              await createCursorDemoFixture(cursorDir, cursorAppDir, grokDir);
+              await createAntigravityDemoFixture(antigravityDir);
+              const scan = await scanWorkspace(ocDir, ccDir, cxDir, extra);
               if (scan.agents.opencode.sessionCount !== 12) throw new Error("Expected 12 OpenCode demo sessions");
               if (scan.agents["claude-code"].sessionCount !== 3) throw new Error("Expected 3 Claude Code demo sessions");
               if (scan.agents.codex.sessionCount !== 5) throw new Error("Expected 5 Codex demo sessions");
-              const detailOc = await peekSession(ocDir, "sqlite-v2:ses_2x_recent_auth_101", ccDir, cxDir);
+              if (scan.agents["deepseek-harness"].sessionCount !== 3) throw new Error("Expected 3 DeepSeek demo sessions");
+              if (scan.agents.cursor.sessionCount !== 6) throw new Error("Expected 6 Cursor/Grok demo sessions");
+              if (scan.agents.antigravity.sessionCount !== 3) throw new Error("Expected 3 Antigravity demo sessions");
+              const detailOc = await peekSession(ocDir, "sqlite-v2:ses_2x_recent_auth_101", ccDir, cxDir, extra);
               if (!detailOc || detailOc.messages.length < 2) throw new Error("OpenCode peek failed on Bun");
-              const detailCc = await peekSession(ocDir, "claude-jsonl:11111111-1111-4111-8111-111111111101", ccDir, cxDir);
+              const detailCc = await peekSession(ocDir, "claude-jsonl:11111111-1111-4111-8111-111111111101", ccDir, cxDir, extra);
               if (!detailCc || detailCc.messages.length < 2) throw new Error("Claude Code peek failed on Bun");
-              const detailCx = await peekSession(ocDir, "codex-sqlite:01a20000-0000-7000-8000-000000000001", ccDir, cxDir);
+              const detailCx = await peekSession(ocDir, "codex-sqlite:01a20000-0000-7000-8000-000000000001", ccDir, cxDir, extra);
               if (!detailCx || detailCx.messages.length < 2) throw new Error("Codex peek failed on Bun");
+              const detailDsh = await peekSession(ocDir, "dsh-jsonl:session-dsh-11111111-aaaa-4111-8111-111111111111", ccDir, cxDir, extra);
+              if (!detailDsh || detailDsh.messages.length < 2) throw new Error("DeepSeek peek failed on Bun");
+              const detailCur = await peekSession(ocDir, "cursor-vscdb:b3333333-3333-4333-8333-333333333333", ccDir, cxDir, extra);
+              if (!detailCur || detailCur.messages.length < 2) throw new Error("Cursor peek failed on Bun");
+              const detailAgy = await peekSession(ocDir, "antigravity-db:e1111111-1111-4111-8111-111111111111", ccDir, cxDir, extra);
+              if (!detailAgy || detailAgy.messages.length < 2) throw new Error("Antigravity peek failed on Bun");
               const resOc = await deleteSessions(ocDir, {
                 keys: ["sqlite-v2:ses_2x_dec_rag_102"],
                 createBackup: true,
                 vacuumAfter: true,
                 forceWhileRunning: true,
-              }, ccDir, cxDir);
+              }, ccDir, cxDir, extra);
               if (resOc.deletedBySource["sqlite-v2"] !== 1) throw new Error("OpenCode delete failed on Bun");
               const resCc = await deleteSessions(ocDir, {
                 keys: ["claude-jsonl:11111111-1111-4111-8111-111111111101"],
                 mode: "prune_bloat",
                 createBackup: true,
-              }, ccDir, cxDir);
+              }, ccDir, cxDir, extra);
               if (resCc.claudeBytesFreed <= 0) throw new Error("Claude bloat prune failed on Bun");
               const resCx = await deleteSessions(ocDir, {
                 keys: ["codex-sqlite:01a20000-0000-7000-8000-000000000001"],
@@ -143,9 +161,31 @@ jobs:
                 createBackup: true,
                 vacuumAfter: true,
                 forceWhileRunning: true,
-              }, ccDir, cxDir);
+              }, ccDir, cxDir, extra);
               if (resCx.deletedBySource["codex-sqlite"] !== 2) throw new Error("Codex delete failed on Bun");
-              console.log("Bun multi-agent smoke check passed:", resOc.deletedKeys, resCc.deletedKeys, resCx.deletedKeys);
+              const resDsh = await deleteSessions(ocDir, {
+                keys: ["dsh-jsonl:session-dsh-11111111-aaaa-4111-8111-111111111111"],
+                includeChildren: true,
+                createBackup: true,
+                forceWhileRunning: true,
+              }, ccDir, cxDir, extra);
+              if (resDsh.deletedBySource["dsh-jsonl"] !== 2) throw new Error("DeepSeek delete failed on Bun");
+              const resCur = await deleteSessions(ocDir, {
+                keys: ["cursor-vscdb:b3333333-3333-4333-8333-333333333333"],
+                createBackup: true,
+                vacuumAfter: true,
+                forceWhileRunning: true,
+              }, ccDir, cxDir, extra);
+              if (resCur.deletedBySource["cursor-vscdb"] !== 1) throw new Error("Cursor delete failed on Bun");
+              const resAgy = await deleteSessions(ocDir, {
+                keys: ["antigravity-db:e1111111-1111-4111-8111-111111111111"],
+                includeChildren: true,
+                createBackup: true,
+                vacuumAfter: true,
+                forceWhileRunning: true,
+              }, ccDir, cxDir, extra);
+              if (resAgy.deletedBySource["antigravity-db"] !== 2) throw new Error("Antigravity delete failed on Bun");
+              console.log("Bun 6-agent smoke check passed:", resOc.deletedKeys, resCc.deletedKeys, resCx.deletedKeys, resDsh.deletedKeys, resCur.deletedKeys, resAgy.deletedKeys);
             } finally {
               fs.rmSync(root, { recursive: true, force: true });
             }

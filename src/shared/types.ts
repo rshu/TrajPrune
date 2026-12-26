@@ -1,4 +1,10 @@
-export type AgentId = "opencode" | "claude-code" | "codex";
+export type AgentId =
+  | "opencode"
+  | "claude-code"
+  | "codex"
+  | "deepseek-harness"
+  | "cursor"
+  | "antigravity";
 
 export type StorageSource =
   | "json-v1"
@@ -6,7 +12,12 @@ export type StorageSource =
   | "sqlite-v2"
   | "claude-jsonl"
   | "codex-sqlite"
-  | "codex-jsonl";
+  | "codex-jsonl"
+  | "dsh-jsonl"
+  | "cursor-grok"
+  | "cursor-vscdb"
+  | "cursor-cli"
+  | "antigravity-db";
 
 export type DateFilterMode = "all" | "within_days" | "older_than_days" | "between";
 
@@ -262,6 +273,85 @@ export interface CodexOverview {
   backups: BackupEntry[];
 }
 
+export interface DeepSeekOverview {
+  dataDir: string;
+  exists: boolean;
+  sessionCount: number;
+  rootSessionCount: number;
+  subagentCount: number;
+  archivedCount: number;
+  sessionsDirBytes: number;
+  legacyGenerationBytes: number;
+  legacyGenerationFileCount: number;
+  projcacheBytes: number;
+  orphanedCacheCount: number;
+  orphanedCacheBytes: number;
+  emptyWorkspaceCount: number;
+  runtimesBytes: number;
+  runningProcesses: RunningProcessInfo[];
+  backups: BackupEntry[];
+}
+
+export interface CursorOverview {
+  cursorDir: string;
+  cursorAppDir: string;
+  grokDir: string;
+  exists: boolean;
+  grokExists: boolean;
+  vscdbExists: boolean;
+  cliExists: boolean;
+  sessionCount: number;
+  grokSessionCount: number;
+  vscdbSessionCount: number;
+  cliSessionCount: number;
+  subagentCount: number;
+  archivedCount: number;
+  migratedDuplicateCount: number;
+  emptyDraftCount: number;
+  grokSessionsBytes: number;
+  vscdbBytes: number;
+  vscdbFreelistBytes: number;
+  cliChatsBytes: number;
+  transcriptsBytes: number;
+  agentStoresBytes: number;
+  auxCacheBytes: {
+    grokLogs: number;
+    cursorLogs: number;
+    moltenMediaCache: number;
+    total: number;
+  };
+  orphanedTranscriptCount: number;
+  orphanedTranscriptBytes: number;
+  runningProcesses: RunningProcessInfo[];
+  backups: BackupEntry[];
+}
+
+export interface AntigravityOverview {
+  dataDir: string;
+  exists: boolean;
+  sessionCount: number;
+  rootSessionCount: number;
+  subagentCount: number;
+  archivedCount: number;
+  activeSessionIds: string[];
+  conversationsDirBytes: number;
+  brainDirBytes: number;
+  stepLogsBytes: number;
+  summariesDbBytes: number;
+  summariesDbFreelistBytes: number;
+  orphanedBrainCount: number;
+  orphanedBrainBytes: number;
+  auxCacheBytes: {
+    logs: number;
+    cache: number;
+    crashes: number;
+    tempMedia: number;
+    total: number;
+  };
+  runningProcesses: RunningProcessInfo[];
+  backups: BackupEntry[];
+}
+
 export interface AgentSummaryInfo {
   id: AgentId;
   label: string;
@@ -276,6 +366,9 @@ export interface ScanResponse {
   overview: StorageOverview;
   claudeOverview: ClaudeOverview;
   codexOverview: CodexOverview;
+  deepseekOverview: DeepSeekOverview;
+  cursorOverview: CursorOverview;
+  antigravityOverview: AntigravityOverview;
   agents: Record<AgentId, AgentSummaryInfo>;
   sessions: SessionSummary[];
   projects: string[];
@@ -327,11 +420,17 @@ export interface DeleteResult {
   backupPath: string | null;
   claudeBackupPath?: string | null;
   codexBackupPath?: string | null;
+  deepseekBackupPath?: string | null;
+  cursorBackupPath?: string | null;
+  antigravityBackupPath?: string | null;
   dbBytesBefore: number;
   dbBytesAfter: number;
   jsonBytesFreed: number;
   claudeBytesFreed: number;
   codexBytesFreed: number;
+  deepseekBytesFreed?: number;
+  cursorBytesFreed?: number;
+  antigravityBytesFreed?: number;
   vacuumRan: boolean;
   warnings: string[];
 }
@@ -350,7 +449,18 @@ export type MaintenanceAction =
   | "codex_purge_logs"
   | "codex_purge_orphaned_history_db"
   | "codex_purge_orphaned_index"
-  | "codex_purge_aux_caches";
+  | "codex_purge_aux_caches"
+  | "dsh_purge_old_generations"
+  | "dsh_purge_orphaned_cache"
+  | "dsh_purge_empty_workspaces"
+  | "cursor_vacuum_dbs"
+  | "cursor_purge_empty_drafts"
+  | "cursor_purge_orphaned_transcripts"
+  | "cursor_purge_aux_caches"
+  | "agy_vacuum_db"
+  | "agy_purge_orphaned_brain"
+  | "agy_purge_step_logs"
+  | "agy_purge_aux_caches";
 
 export interface MaintenanceRequest {
   action: MaintenanceAction;
@@ -382,6 +492,15 @@ export interface DeleteBackupsResult {
 export function agentForSource(source: StorageSource): AgentId {
   if (source === "claude-jsonl") return "claude-code";
   if (source === "codex-sqlite" || source === "codex-jsonl") return "codex";
+  if (source === "dsh-jsonl") return "deepseek-harness";
+  if (
+    source === "cursor-grok" ||
+    source === "cursor-vscdb" ||
+    source === "cursor-cli"
+  ) {
+    return "cursor";
+  }
+  if (source === "antigravity-db") return "antigravity";
   return "opencode";
 }
 
@@ -410,7 +529,12 @@ export function parseSessionKey(
       source === "sqlite-v2" ||
       source === "claude-jsonl" ||
       source === "codex-sqlite" ||
-      source === "codex-jsonl") &&
+      source === "codex-jsonl" ||
+      source === "dsh-jsonl" ||
+      source === "cursor-grok" ||
+      source === "cursor-vscdb" ||
+      source === "cursor-cli" ||
+      source === "antigravity-db") &&
     isSafeSessionId(id)
   ) {
     return { source, id };

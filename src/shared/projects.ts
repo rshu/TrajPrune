@@ -40,6 +40,9 @@ const AGENT_ORDER: Record<AgentId, number> = {
   opencode: 0,
   "claude-code": 1,
   codex: 2,
+  "deepseek-harness": 3,
+  cursor: 4,
+  antigravity: 5,
 };
 
 /**
