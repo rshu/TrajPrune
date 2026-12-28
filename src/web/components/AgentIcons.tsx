@@ -91,3 +91,21 @@ export function AntigravityLogo({ className }: AgentIconProps) {
     </svg>
   );
 }
+
+/** Official Pi (pi.dev) geometric pixel-block monogram mark. */
+export function PiLogo({ className }: AgentIconProps) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+      className={className}
+    >
+      <path
+        fillRule="evenodd"
+        d="M3 3h13.5v9H12v4.5H7.5V21H3V3Zm4.5 4.5V12H12V7.5H7.5Z"
+      />
+      <path d="M16.5 12H21v9h-4.5v-9Z" />
+    </svg>
+  );
+}

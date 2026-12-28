@@ -76,6 +76,8 @@ export function agentLabel(agent: AgentId): string {
       return "Cursor / Grok";
     case "antigravity":
       return "Antigravity";
+    case "pi":
+      return "Pi";
   }
 }
 
@@ -103,6 +105,8 @@ export function sourceLabel(source: StorageSource): string {
       return "Cursor CLI";
     case "antigravity-db":
       return "Antigravity";
+    case "pi-jsonl":
+      return "Pi JSONL";
   }
 }
 
@@ -130,6 +134,8 @@ export function sourceBadgeClasses(source: StorageSource): string {
       return "bg-fuchsia-50 text-fuchsia-800 border-fuchsia-300 dark:bg-fuchsia-500/15 dark:text-fuchsia-300 dark:border-fuchsia-500/35";
     case "antigravity-db":
       return "bg-teal-50 text-teal-800 border-teal-300 dark:bg-teal-500/15 dark:text-teal-300 dark:border-teal-500/35";
+    case "pi-jsonl":
+      return "bg-pink-50 text-pink-800 border-pink-300 dark:bg-pink-500/15 dark:text-pink-300 dark:border-pink-500/35";
   }
 }
 

@@ -43,6 +43,7 @@ const AGENT_ORDER: Record<AgentId, number> = {
   "deepseek-harness": 3,
   cursor: 4,
   antigravity: 5,
+  pi: 6,
 };
 
 /**

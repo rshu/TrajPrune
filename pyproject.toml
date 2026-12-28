@@ -7,7 +7,7 @@ build-backend = "hatchling.build"
 name = "trajprune"
 # Single source of truth checked against package.json by packaging/release.mjs.
 dynamic = ["version"]
-description = "Local Web UI and CLI to inspect, filter, and safely prune AI coding agent sessions (OpenCode, Claude Code, Codex, DeepSeek Harness, Cursor / Grok Build, and Antigravity)."
+description = "Local Web UI and CLI to inspect, filter, and safely prune AI coding agent sessions (OpenCode, Claude Code, Codex, DeepSeek Harness, Cursor / Grok Build, Antigravity, and Pi)."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -26,6 +26,7 @@ keywords = [
   "deepseek",
   "cursor",
   "antigravity",
+  "pi-coding-agent",
   "sqlite",
 ]
 classifiers = [

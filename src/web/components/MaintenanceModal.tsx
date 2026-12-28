@@ -3,7 +3,6 @@ import {
   Activity,
   AlertTriangle,
   ArchiveRestore,
-  Check,
   Database,
   FileClock,
   FileText,
@@ -13,6 +12,7 @@ import {
   History,
   Loader2,
   RefreshCw,
+  RotateCcw,
   Scissors,
   ShieldCheck,
   Sparkles,
@@ -37,10 +37,12 @@ import type {
   CursorOverview,
   DeepSeekOverview,
   MaintenanceAction,
+  PiOverview,
   StorageOverview,
 } from "../../shared/types.js";
 import { AGENT_META, AGENT_ORDER } from "../utils/agents.js";
 import { formatBytes, formatDateTime } from "../utils/format.js";
+import { CheckboxBox, HelpTip } from "./UiPrimitives.js";
 
 interface Props {
   open: boolean;
@@ -51,8 +53,10 @@ interface Props {
   deepseekOverview: DeepSeekOverview;
   cursorOverview: CursorOverview;
   antigravityOverview: AntigravityOverview;
+  piOverview: PiOverview;
   busyAction: MaintenanceAction | null;
   backupsBusy: boolean;
+  restoreBusy: boolean;
   onRecheckProcesses: () => void;
   onRunAction: (
     action: MaintenanceAction,
@@ -60,6 +64,11 @@ interface Props {
     forceWhileRunning?: boolean
   ) => void;
   onDeleteBackups: (names: string[], agent: AgentId) => Promise<void> | void;
+  onRestoreBackup: (
+    name: string,
+    agent: AgentId,
+    forceWhileRunning?: boolean
+  ) => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -68,18 +77,27 @@ function BackupsSection({
   agent,
   isBusy,
   backupsBusy,
+  restoreBusy,
+  restoreBlocked = false,
   onDeleteBackups,
+  onRestoreBackup,
 }: {
   backups: BackupEntry[];
   agent: AgentId;
   isBusy: boolean;
   backupsBusy: boolean;
+  restoreBusy: boolean;
+  restoreBlocked?: boolean;
   onDeleteBackups: (names: string[], agent: AgentId) => Promise<void> | void;
+  onRestoreBackup: (name: string, agent: AgentId) => Promise<void> | void;
 }) {
   const [backupSel, setBackupSel] = useState<SelectionState>(() =>
     createSelectionState()
   );
   const [confirmDeleteBackups, setConfirmDeleteBackups] = useState(false);
+  const [confirmRestoreName, setConfirmRestoreName] = useState<string | null>(
+    null
+  );
 
   const backupNames = useMemo(() => backups.map((b) => b.name), [backups]);
 
@@ -87,6 +105,7 @@ function BackupsSection({
     const valid = new Set(backupNames);
     setBackupSel((prev) => pruneSelectionState(prev, valid));
     setConfirmDeleteBackups(false);
+    setConfirmRestoreName(null);
   }, [backupNames, agent]);
 
   const totalBackupBytes = useMemo(
@@ -109,6 +128,7 @@ function BackupsSection({
 
   const handleToggleBackup = (name: string, shiftKey: boolean) => {
     setConfirmDeleteBackups(false);
+    setConfirmRestoreName(null);
     setBackupSel((prev) =>
       shiftKey
         ? selectRangeTo(prev, name, backupNames)
@@ -118,6 +138,7 @@ function BackupsSection({
 
   const handleSelectOlderBackups = () => {
     setConfirmDeleteBackups(false);
+    setConfirmRestoreName(null);
     const older = backupNames.slice(1);
     setBackupSel((prev) => selectAllKeys(prev, older));
   };
@@ -128,6 +149,12 @@ function BackupsSection({
     await onDeleteBackups(names, agent);
     setBackupSel(createSelectionState());
     setConfirmDeleteBackups(false);
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!confirmRestoreName) return;
+    await onRestoreBackup(confirmRestoreName, agent);
+    setConfirmRestoreName(null);
   };
 
   return (
@@ -229,6 +256,50 @@ function BackupsSection({
         </div>
       )}
 
+      {confirmRestoreName && (
+        <div className="animate-occ-slide-down mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200">
+          <div className="min-w-0">
+            <span>
+              Restore{" "}
+              <code className="font-mono font-semibold">
+                {confirmRestoreName}
+              </code>{" "}
+              into {AGENT_META[agent].label}? The backup snapshot itself stays
+              preserved.
+            </span>
+            {restoreBlocked && (
+              <div className="mt-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                Close {AGENT_META[agent].shortLabel} (or allow while running
+                above) before restoring.
+              </div>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={restoreBusy}
+              onClick={() => setConfirmRestoreName(null)}
+              className="rounded-md border border-emerald-300/80 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-emerald-500/40 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={restoreBusy || restoreBlocked}
+              onClick={handleConfirmRestore}
+              className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {restoreBusy ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <RotateCcw className="h-3 w-3" />
+              )}
+              Confirm Restore
+            </button>
+          </div>
+        </div>
+      )}
+
       {backups.length === 0 ? (
         <div className="mt-1.5 text-xs text-zinc-500">
           No backups created yet. Backups are saved inside{" "}
@@ -239,6 +310,7 @@ function BackupsSection({
           <div className="mt-2.5 max-h-56 divide-y divide-zinc-200/80 overflow-y-auto rounded-lg border border-zinc-200/90 bg-white dark:divide-zinc-800/70 dark:border-zinc-800 dark:bg-zinc-900/60">
             {backups.map((b, idx) => {
               const checked = backupSel.selected.has(b.name);
+              const restoringThis = confirmRestoreName === b.name;
               return (
                 <div
                   key={b.path}
@@ -246,24 +318,16 @@ function BackupsSection({
                     if (e.shiftKey) e.preventDefault();
                   }}
                   onClick={(e) => handleToggleBackup(b.name, e.shiftKey)}
-                  className={`flex cursor-pointer items-center justify-between gap-3 px-3 py-2 font-mono text-xs tabular-nums transition-colors ${
+                  className={`group flex cursor-pointer items-center justify-between gap-3 px-3 py-2 font-mono text-xs tabular-nums transition-colors ${
                     checked
                       ? "bg-rose-50/85 text-zinc-900 dark:bg-rose-500/10 dark:text-zinc-100"
+                      : restoringThis
+                      ? "bg-emerald-50/80 text-zinc-900 dark:bg-emerald-500/10 dark:text-zinc-100"
                       : "text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-zinc-800/50"
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
-                    <span
-                      className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border transition ${
-                        checked
-                          ? "border-rose-600 bg-rose-600 text-white dark:border-rose-500 dark:bg-rose-500"
-                          : "border-zinc-300 bg-white dark:border-zinc-700 dark:bg-zinc-950"
-                      }`}
-                    >
-                      {checked && (
-                        <Check className="h-3 w-3" strokeWidth={2.75} />
-                      )}
-                    </span>
+                    <CheckboxBox state={checked ? "checked" : "unchecked"} />
                     <span className="truncate" title={b.path}>
                       {b.name}
                     </span>
@@ -273,19 +337,36 @@ function BackupsSection({
                       </span>
                     )}
                   </div>
-                  <span className="shrink-0 text-[11px] text-zinc-500">
-                    {formatBytes(b.bytes)} · {formatDateTime(b.createdAt)}
-                  </span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span className="text-[11px] text-zinc-500">
+                      {formatBytes(b.bytes)} · {formatDateTime(b.createdAt)}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmDeleteBackups(false);
+                        setConfirmRestoreName(b.name);
+                      }}
+                      title={`Restore snapshot ${b.name}`}
+                      className="inline-flex items-center gap-1 rounded-md border border-emerald-300/90 bg-emerald-50 px-2 py-0.5 font-sans text-[11px] font-semibold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-40 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25"
+                    >
+                      <RotateCcw className="h-2.5 w-2.5" />
+                      Restore
+                    </button>
+                  </div>
                 </div>
               );
             })}
           </div>
           <div className="mt-1.5 text-[11px] text-zinc-500">
-            Tip: Click rows to select, or hold{" "}
+            Tip: Click <strong className="font-medium">Restore</strong> to
+            recover any snapshot, or hold{" "}
             <kbd className="rounded border border-zinc-300 bg-white px-1 py-0.5 font-mono text-[10px] text-zinc-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400">
               Shift
             </kbd>{" "}
-            + Click to select a range of backups.
+            + Click to select multiple old backups to delete.
           </div>
         </>
       )}
@@ -302,18 +383,21 @@ export function MaintenanceModal({
   deepseekOverview,
   cursorOverview,
   antigravityOverview,
+  piOverview,
   busyAction,
   backupsBusy,
+  restoreBusy,
   onRecheckProcesses,
   onRunAction,
   onDeleteBackups,
+  onRestoreBackup,
   onClose,
 }: Props) {
   const [tab, setTab] = useState<AgentId>(initialAgent);
   const [createBackup, setCreateBackup] = useState(true);
   const [forceWhileRunning, setForceWhileRunning] = useState(false);
 
-  const isBusy = busyAction !== null || backupsBusy;
+  const isBusy = busyAction !== null || backupsBusy || restoreBusy;
   const opencodeRunningCount = overview.runningProcesses.length;
   const sqliteBlocked = opencodeRunningCount > 0 && !forceWhileRunning;
   const codexRunningCount = codexOverview.runningProcesses.length;
@@ -324,6 +408,10 @@ export function MaintenanceModal({
   const cursorSqliteBlocked = cursorRunningCount > 0 && !forceWhileRunning;
   const agyRunningCount = antigravityOverview.runningProcesses.length;
   const agySqliteBlocked = agyRunningCount > 0 && !forceWhileRunning;
+  const piRunningCount = piOverview.runningProcesses.length;
+  const piRestoreBlocked = piRunningCount > 0 && !forceWhileRunning;
+  const handleRestore = (name: string, agent: AgentId) =>
+    onRestoreBackup(name, agent, forceWhileRunning);
 
   const claudeBloatBytes =
     claudeOverview.subagentsBytes +
@@ -373,6 +461,10 @@ export function MaintenanceModal({
         antigravityOverview.stepLogsBytes +
         antigravityOverview.orphanedBrainBytes +
         antigravityOverview.auxCacheBytes.total,
+    },
+    pi: {
+      backups: piOverview.backups.length,
+      freeable: piOverview.debugLogBytes,
     },
   };
 
@@ -545,6 +637,10 @@ export function MaintenanceModal({
                       <Database className="h-3.5 w-3.5" />
                     </span>
                     SQLite WAL Checkpoint &amp; VACUUM
+                    <HelpTip
+                      label="About SQLite VACUUM"
+                      text="Flushes the write-ahead log (WAL) and rewrites opencode.db so empty slack pages left behind by deleted sessions are returned to your OS."
+                    />
                   </div>
                   <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
                     DB size{" "}
@@ -555,7 +651,7 @@ export function MaintenanceModal({
                     <span className="font-mono font-medium tabular-nums text-zinc-900 dark:text-zinc-200">
                       {formatBytes(overview.dbWalBytes)}
                     </span>{" "}
-                    · reclaimable freelist{" "}
+                    · reclaimable DB slack{" "}
                     <span className="font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-300">
                       {formatBytes(overview.dbFreelistBytes)}
                     </span>
@@ -720,7 +816,10 @@ export function MaintenanceModal({
                 agent="opencode"
                 isBusy={isBusy}
                 backupsBusy={backupsBusy}
+                restoreBusy={restoreBusy}
+                restoreBlocked={sqliteBlocked}
                 onDeleteBackups={onDeleteBackups}
+                onRestoreBackup={handleRestore}
               />
             </>
           ) : tab === "codex" ? (
@@ -774,6 +873,18 @@ export function MaintenanceModal({
                         Allow SQLite maintenance while Codex is running (not
                         recommended)
                       </label>
+                      <label className="mt-2.5 flex cursor-pointer items-center gap-2 text-xs text-amber-900 dark:text-amber-100">
+                        <input
+                          type="checkbox"
+                          checked={forceWhileRunning}
+                          onChange={(e) =>
+                            setForceWhileRunning(e.target.checked)
+                          }
+                          className="accent-amber-500"
+                        />
+                        Allow backup restore while Pi is running (not
+                        recommended)
+                      </label>
                     </div>
                   )}
 
@@ -818,9 +929,13 @@ export function MaintenanceModal({
                           <Database className="h-3.5 w-3.5" />
                         </span>
                         Compact Codex SQLite Databases (VACUUM)
+                        <HelpTip
+                          label="About Codex VACUUM"
+                          text="Rewrites Codex SQLite stores (state, thread history, queue, and logs) to reclaim unused slack space left after deleting threads."
+                        />
                       </div>
                       <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-                        Reclaimable freelist:{" "}
+                        Reclaimable DB slack:{" "}
                         <span className="font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-300">
                           {formatBytes(codexOverview.totalSqliteFreelistBytes)}
                         </span>{" "}
@@ -1026,7 +1141,10 @@ export function MaintenanceModal({
                     agent="codex"
                     isBusy={isBusy}
                     backupsBusy={backupsBusy}
+                    restoreBusy={restoreBusy}
+                    restoreBlocked={codexSqliteBlocked}
                     onDeleteBackups={onDeleteBackups}
+                    onRestoreBackup={handleRestore}
                   />
                 </>
               )}
@@ -1080,6 +1198,18 @@ export function MaintenanceModal({
                           className="accent-amber-500"
                         />
                         Allow maintenance while DeepSeek Harness is running (not
+                        recommended)
+                      </label>
+                      <label className="mt-2.5 flex cursor-pointer items-center gap-2 text-xs text-amber-900 dark:text-amber-100">
+                        <input
+                          type="checkbox"
+                          checked={forceWhileRunning}
+                          onChange={(e) =>
+                            setForceWhileRunning(e.target.checked)
+                          }
+                          className="accent-amber-500"
+                        />
+                        Allow backup restore while Pi is running (not
                         recommended)
                       </label>
                     </div>
@@ -1255,7 +1385,10 @@ export function MaintenanceModal({
                     agent="deepseek-harness"
                     isBusy={isBusy}
                     backupsBusy={backupsBusy}
+                    restoreBusy={restoreBusy}
+                    restoreBlocked={deepseekBlocked}
                     onDeleteBackups={onDeleteBackups}
+                    onRestoreBackup={handleRestore}
                   />
                 </>
               )}
@@ -1307,6 +1440,18 @@ export function MaintenanceModal({
                         Allow SQLite maintenance while Cursor / Grok Build is
                         running (not recommended)
                       </label>
+                      <label className="mt-2.5 flex cursor-pointer items-center gap-2 text-xs text-amber-900 dark:text-amber-100">
+                        <input
+                          type="checkbox"
+                          checked={forceWhileRunning}
+                          onChange={(e) =>
+                            setForceWhileRunning(e.target.checked)
+                          }
+                          className="accent-amber-500"
+                        />
+                        Allow backup restore while Pi is running (not
+                        recommended)
+                      </label>
                     </div>
                   )}
 
@@ -1349,13 +1494,17 @@ export function MaintenanceModal({
                           <Database className="h-3.5 w-3.5" />
                         </span>
                         Compact Cursor &amp; Grok SQLite Databases (VACUUM)
+                        <HelpTip
+                          label="About Cursor VACUUM"
+                          text="Compacts state.vscdb, conversation-search.db, and Grok's data.sqlite to return deleted composer space to disk. Settings and extensions are untouched."
+                        />
                       </div>
                       <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
                         <code className="font-mono">state.vscdb</code> (
                         <span className="font-mono tabular-nums text-zinc-900 dark:text-zinc-200">
                           {formatBytes(cursorOverview.vscdbBytes)}
                         </span>
-                        , freelist{" "}
+                        , DB slack{" "}
                         <span className="font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-300">
                           {formatBytes(cursorOverview.vscdbFreelistBytes)}
                         </span>
@@ -1515,7 +1664,10 @@ export function MaintenanceModal({
                     agent="cursor"
                     isBusy={isBusy}
                     backupsBusy={backupsBusy}
+                    restoreBusy={restoreBusy}
+                    restoreBlocked={cursorSqliteBlocked}
                     onDeleteBackups={onDeleteBackups}
+                    onRestoreBackup={handleRestore}
                   />
                 </>
               )}
@@ -1574,6 +1726,10 @@ export function MaintenanceModal({
                           <Scissors className="h-3.5 w-3.5" />
                         </span>
                         Prune All Subagent &amp; Tool-Result Bloat
+                        <HelpTip
+                          label="About Claude bloat pruning"
+                          text="Deletes heavy subagent logs and tool output dumps while keeping every main conversation transcript and project memory intact."
+                        />
                       </div>
                       <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
                         Removes <code className="font-mono">subagents/</code> (
@@ -1781,12 +1937,14 @@ export function MaintenanceModal({
                     agent="claude-code"
                     isBusy={isBusy}
                     backupsBusy={backupsBusy}
+                    restoreBusy={restoreBusy}
                     onDeleteBackups={onDeleteBackups}
+                    onRestoreBackup={handleRestore}
                   />
                 </>
               )}
             </>
-          ) : (
+          ) : tab === "antigravity" ? (
             <>
               {/* Antigravity Maintenance Tab */}
               {!antigravityOverview.exists ? (
@@ -1840,6 +1998,18 @@ export function MaintenanceModal({
                         Allow SQLite VACUUM while Antigravity is running (not
                         recommended)
                       </label>
+                      <label className="mt-2.5 flex cursor-pointer items-center gap-2 text-xs text-amber-900 dark:text-amber-100">
+                        <input
+                          type="checkbox"
+                          checked={forceWhileRunning}
+                          onChange={(e) =>
+                            setForceWhileRunning(e.target.checked)
+                          }
+                          className="accent-amber-500"
+                        />
+                        Allow backup restore while Pi is running (not
+                        recommended)
+                      </label>
                     </div>
                   )}
 
@@ -1887,6 +2057,10 @@ export function MaintenanceModal({
                           <Scissors className="h-3.5 w-3.5" />
                         </span>
                         Prune Idle Step &amp; Task Output Caches
+                        <HelpTip
+                          label="About idle step caches"
+                          text="Removes bulky per-step tool output caches from finished conversations while keeping conversation summaries, transcripts, artifacts, and any currently running chats untouched."
+                        />
                       </div>
                       <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
                         Reclaims{" "}
@@ -1934,7 +2108,7 @@ export function MaintenanceModal({
                         <span className="font-mono tabular-nums text-zinc-900 dark:text-zinc-200">
                           {formatBytes(antigravityOverview.summariesDbBytes)}
                         </span>{" "}
-                        · freelist{" "}
+                        · DB slack{" "}
                         <span className="font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-300">
                           {formatBytes(
                             antigravityOverview.summariesDbFreelistBytes
@@ -2050,13 +2224,189 @@ export function MaintenanceModal({
                     agent="antigravity"
                     isBusy={isBusy}
                     backupsBusy={backupsBusy}
+                    restoreBusy={restoreBusy}
+                    restoreBlocked={agySqliteBlocked}
                     onDeleteBackups={onDeleteBackups}
+                    onRestoreBackup={handleRestore}
+                  />
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              {/* Pi Coding Agent Maintenance Tab */}
+              {!piOverview.exists ? (
+                <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-400">
+                  Pi agent directory not found at{" "}
+                  <code className="font-mono">
+                    {piOverview.dataDir || "~/.pi/agent"}
+                  </code>
+                  .
+                </div>
+              ) : (
+                <>
+                  {piRunningCount > 0 && (
+                    <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                          <div>
+                            <div className="font-semibold">
+                              Pi agent is currently running ({piRunningCount}{" "}
+                              process{piRunningCount > 1 ? "es" : ""})
+                            </div>
+                            <p className="mt-0.5 text-xs leading-relaxed text-amber-800/85 dark:text-amber-200/80">
+                              Clearing empty project directories, debug logs,
+                              and old backups does not touch active{" "}
+                              <code className="font-mono">.jsonl</code>{" "}
+                              sessions.
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={onRecheckProcesses}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-300 bg-amber-100 px-2 py-1 text-xs font-medium text-amber-900 transition hover:bg-amber-200/80 dark:border-amber-500/40 dark:bg-amber-500/20 dark:text-amber-200 dark:hover:bg-amber-500/30"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          Re-check
+                        </button>
+                      </div>
+                      <label className="mt-2.5 flex cursor-pointer items-center gap-2 text-xs text-amber-900 dark:text-amber-100">
+                        <input
+                          type="checkbox"
+                          checked={forceWhileRunning}
+                          onChange={(e) =>
+                            setForceWhileRunning(e.target.checked)
+                          }
+                          className="accent-amber-500"
+                        />
+                        Allow backup restore while Pi is running (not
+                        recommended)
+                      </label>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200">
+                    <span className="inline-flex items-center gap-2">
+                      <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span>
+                        <code className="font-mono">auth.json</code>,{" "}
+                        <code className="font-mono">settings.json</code>,{" "}
+                        <code className="font-mono">extensions/</code>,{" "}
+                        <code className="font-mono">skills/</code>,{" "}
+                        <code className="font-mono">bin/</code>, and{" "}
+                        <code className="font-mono">git/</code> (
+                        {formatBytes(piOverview.packagesAndBinBytes)}) are
+                        always protected.
+                      </span>
+                    </span>
+                    {piOverview.activeSessionIds.length > 0 && (
+                      <span className="shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300">
+                        {piOverview.activeSessionIds.length} live
+                      </span>
+                    )}
+                  </div>
+
+                  {/* 1. Remove empty encoded project directories */}
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+                    <div className="min-w-0">
+                      <div className="inline-flex items-center gap-2 font-semibold text-zinc-900 dark:text-zinc-100">
+                        <span className="flex h-6 w-6 items-center justify-center rounded-md bg-pink-100 text-pink-700 dark:bg-pink-500/15 dark:text-pink-400">
+                          <FolderX className="h-3.5 w-3.5" />
+                        </span>
+                        Clean Empty Project Session Folders
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                        Found{" "}
+                        <span className="font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                          {piOverview.emptyProjectDirCount.toLocaleString()}
+                        </span>{" "}
+                        empty{" "}
+                        <code className="font-mono">
+                          sessions/--&lt;cwd&gt;--/
+                        </code>{" "}
+                        folder{piOverview.emptyProjectDirCount === 1 ? "" : "s"}{" "}
+                        with no <code className="font-mono">.jsonl</code>{" "}
+                        sessions.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        piOverview.emptyProjectDirCount === 0 || isBusy
+                      }
+                      onClick={() => onRunAction("pi_purge_empty_dirs", false)}
+                      className="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border border-pink-300 bg-pink-50 px-3 text-xs font-semibold text-pink-800 transition hover:bg-pink-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 dark:border-pink-500/40 dark:bg-pink-500/15 dark:text-pink-200 dark:hover:bg-pink-500/25"
+                    >
+                      {busyAction === "pi_purge_empty_dirs" && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      Clean Folders
+                    </button>
+                  </div>
+
+                  {/* 2. Clear pi-debug.log */}
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+                    <div className="min-w-0">
+                      <div className="inline-flex items-center gap-2 font-semibold text-zinc-900 dark:text-zinc-100">
+                        <span className="flex h-6 w-6 items-center justify-center rounded-md bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                          <FileText className="h-3.5 w-3.5" />
+                        </span>
+                        Clear Pi Debug Log (
+                        <code className="font-mono">pi-debug.log</code>)
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                        Current debug log footprint:{" "}
+                        <span className="font-mono font-medium tabular-nums text-zinc-900 dark:text-zinc-200">
+                          {formatBytes(piOverview.debugLogBytes)}
+                        </span>
+                        . Safe to clear at any time.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={piOverview.debugLogBytes === 0 || isBusy}
+                      onClick={() => onRunAction("pi_purge_debug_log", false)}
+                      className="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                    >
+                      {busyAction === "pi_purge_debug_log" && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      Clear Log
+                    </button>
+                  </div>
+
+                  <BackupsSection
+                    backups={piOverview.backups}
+                    agent="pi"
+                    isBusy={isBusy}
+                    backupsBusy={backupsBusy}
+                    restoreBusy={restoreBusy}
+                    restoreBlocked={piRestoreBlocked}
+                    onDeleteBackups={onDeleteBackups}
+                    onRestoreBackup={handleRestore}
                   />
                 </>
               )}
             </>
           )}
           </div>
+        </div>
+
+        <div className="flex shrink-0 items-center justify-between border-t border-zinc-200 px-5 py-3 dark:border-zinc-800">
+          <span className="text-xs text-zinc-500 dark:text-zinc-400">
+            Snapshots in <code className="font-mono">.trajprune-backups/</code>{" "}
+            can be restored in one click.
+          </span>
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={onClose}
+            className="h-8.5 rounded-lg border border-zinc-300 bg-white px-4 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+          >
+            Done
+          </button>
         </div>
       </div>
     </div>

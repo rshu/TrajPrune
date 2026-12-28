@@ -115,7 +115,8 @@ jobs:
                           assert data["agents"]["deepseek-harness"]["sessionCount"] == 3
                           assert data["agents"]["cursor"]["sessionCount"] == 6
                           assert data["agents"]["antigravity"]["sessionCount"] == 3
-                          print("PyPI wheel 6-agent smoke check passed:", len(data["sessions"]), "demo sessions")
+                          assert data["agents"]["pi"]["sessionCount"] == 3
+                          print("PyPI wheel 7-agent smoke check passed:", len(data["sessions"]), "demo sessions")
                           break
                   except Exception:
                       time.sleep(0.25)

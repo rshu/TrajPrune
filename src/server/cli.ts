@@ -10,6 +10,7 @@ import {
   createCursorDemoFixture,
   createDeepSeekDemoFixture,
   createDemoFixture,
+  createPiDemoFixture,
 } from "./fixtures.js";
 import { startServer } from "./index.js";
 import {
@@ -22,6 +23,7 @@ import {
   resolveDefaultDataDir,
   resolveDefaultDeepSeekDir,
   resolveDefaultGrokDir,
+  resolveDefaultPiDir,
 } from "./safety.js";
 
 interface CliArgs {
@@ -33,6 +35,7 @@ interface CliArgs {
   cursorAppDir?: string;
   grokDir?: string;
   antigravityDir?: string;
+  piDir?: string;
   project?: string;
   port: number;
   open: boolean;
@@ -96,6 +99,10 @@ function parseArgs(argv: string[]): CliArgs {
       parsed.antigravityDir = arg.slice("--antigravity-dir=".length);
     } else if (arg.startsWith("--agy-dir=")) {
       parsed.antigravityDir = arg.slice("--agy-dir=".length);
+    } else if (arg === "--pi-dir") {
+      parsed.piDir = argv[++i];
+    } else if (arg.startsWith("--pi-dir=")) {
+      parsed.piDir = arg.slice("--pi-dir=".length);
     } else if (arg === "--project") {
       parsed.project = argv[++i];
     } else if (arg.startsWith("--project=")) {
@@ -113,7 +120,7 @@ function parseArgs(argv: string[]): CliArgs {
 
 function printHelp(): void {
   console.log(`trajprune — Inspect, filter, and safely prune AI coding agent sessions
-Supported agents: OpenCode, Claude Code, Codex, DeepSeek Harness, Cursor / Grok Build & Antigravity
+Supported agents: OpenCode, Claude Code, Codex, DeepSeek Harness, Cursor / Grok Build, Antigravity & Pi
 
 Usage:
   trajprune [options]
@@ -128,6 +135,7 @@ Options:
       --cursor-app-dir <path>  Cursor IDE app support dir (default: ~/Library/Application Support/Cursor)
       --grok-dir <path>        Grok Build daemon dir (default: $GROK_HOME or ~/.grok)
       --antigravity-dir <path> Antigravity data dir (default: $ANTIGRAVITY_HOME or ~/.gemini/antigravity)
+      --pi-dir <path>          Pi coding agent dir (default: $PI_CODING_AGENT_DIR or ~/.pi/agent)
       --project <path>         Pre-filter UI to a specific project directory (e.g. .)
   -p, --port <port>            Local HTTP port to bind on 127.0.0.1 (default: 4317)
       --no-open                Do not automatically open the browser
@@ -189,6 +197,7 @@ async function main(): Promise<void> {
   let antigravityDir = args.antigravityDir
     ? expandUserPath(args.antigravityDir)
     : resolveDefaultAntigravityDir();
+  let piDir = args.piDir ? expandUserPath(args.piDir) : resolveDefaultPiDir();
   let tempDemoDir: string | null = null;
 
   if (args.demo) {
@@ -201,12 +210,14 @@ async function main(): Promise<void> {
     cursorAppDir = path.join(tempDemoDir, "cursor-app");
     grokDir = path.join(tempDemoDir, "grok-home");
     antigravityDir = path.join(tempDemoDir, "antigravity");
+    piDir = path.join(tempDemoDir, "pi-agent");
     await createDemoFixture(dataDir);
     await createClaudeDemoFixture(claudeDir);
     await createCodexDemoFixture(codexDir);
     await createDeepSeekDemoFixture(dshDir);
     await createCursorDemoFixture(cursorDir, cursorAppDir, grokDir);
     await createAntigravityDemoFixture(antigravityDir);
+    await createPiDemoFixture(piDir);
   }
 
   const initialProject = args.project
@@ -222,6 +233,7 @@ async function main(): Promise<void> {
     cursorAppDir,
     grokDir,
     antigravityDir,
+    piDir,
     initialProject,
     port: args.port,
     demoMode: args.demo,
@@ -238,12 +250,13 @@ async function main(): Promise<void> {
   console.log(`  Cursor App:   ${running.cursorAppDir ?? "(disabled)"}`);
   console.log(`  Grok Build:   ${running.grokDir ?? "(disabled)"}`);
   console.log(`  Antigravity:  ${running.antigravityDir ?? "(disabled)"}`);
+  console.log(`  Pi:           ${running.piDir ?? "(disabled)"}`);
   if (initialProject) {
     console.log(`  Project:      ${initialProject}`);
   }
   if (args.demo) {
     console.log(
-      "  Mode:         DEMO (synthetic 6-agent datasets)"
+      "  Mode:         DEMO (synthetic 7-agent datasets)"
     );
   }
   console.log("  Press Ctrl+C to stop.");

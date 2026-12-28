@@ -100,6 +100,14 @@ export function resolveDefaultAntigravityDir(): string {
   return path.join(os.homedir(), ".gemini", "antigravity");
 }
 
+export function resolveDefaultPiDir(): string {
+  const custom = process.env.PI_CODING_AGENT_DIR;
+  if (custom && custom.trim().length > 0) {
+    return expandUserPath(custom);
+  }
+  return path.join(os.homedir(), ".pi", "agent");
+}
+
 export function resolveDbPath(dataDir: string): string {
   const defaultDir = path.resolve(resolveDefaultDataDir());
   const targetDir = path.resolve(dataDir);

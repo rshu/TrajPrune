@@ -104,7 +104,7 @@ jobs:
             import fs from "node:fs";
             import os from "node:os";
             import path from "node:path";
-            import { createAntigravityDemoFixture, createClaudeDemoFixture, createCodexDemoFixture, createCursorDemoFixture, createDeepSeekDemoFixture, createDemoFixture } from "./src/server/fixtures.ts";
+            import { createAntigravityDemoFixture, createClaudeDemoFixture, createCodexDemoFixture, createCursorDemoFixture, createDeepSeekDemoFixture, createDemoFixture, createPiDemoFixture } from "./src/server/fixtures.ts";
             import { scanWorkspace, peekSession, deleteSessions } from "./src/server/scanner.ts";
             const root = fs.mkdtempSync(path.join(os.tmpdir(), "ac-ci-bun-"));
             const ocDir = path.join(root, "opencode");
@@ -115,7 +115,8 @@ jobs:
             const cursorAppDir = path.join(root, "cursor-app");
             const grokDir = path.join(root, "grok-home");
             const antigravityDir = path.join(root, "antigravity");
-            const extra = { dshDir, cursorDir, cursorAppDir, grokDir, antigravityDir };
+            const piDir = path.join(root, "pi-agent");
+            const extra = { dshDir, cursorDir, cursorAppDir, grokDir, antigravityDir, piDir };
             try {
               await createDemoFixture(ocDir);
               await createClaudeDemoFixture(ccDir);
@@ -123,6 +124,7 @@ jobs:
               await createDeepSeekDemoFixture(dshDir);
               await createCursorDemoFixture(cursorDir, cursorAppDir, grokDir);
               await createAntigravityDemoFixture(antigravityDir);
+              await createPiDemoFixture(piDir);
               const scan = await scanWorkspace(ocDir, ccDir, cxDir, extra);
               if (scan.agents.opencode.sessionCount !== 12) throw new Error("Expected 12 OpenCode demo sessions");
               if (scan.agents["claude-code"].sessionCount !== 3) throw new Error("Expected 3 Claude Code demo sessions");
@@ -130,6 +132,7 @@ jobs:
               if (scan.agents["deepseek-harness"].sessionCount !== 3) throw new Error("Expected 3 DeepSeek demo sessions");
               if (scan.agents.cursor.sessionCount !== 6) throw new Error("Expected 6 Cursor/Grok demo sessions");
               if (scan.agents.antigravity.sessionCount !== 3) throw new Error("Expected 3 Antigravity demo sessions");
+              if (scan.agents.pi.sessionCount !== 3) throw new Error("Expected 3 Pi demo sessions");
               const detailOc = await peekSession(ocDir, "sqlite-v2:ses_2x_recent_auth_101", ccDir, cxDir, extra);
               if (!detailOc || detailOc.messages.length < 2) throw new Error("OpenCode peek failed on Bun");
               const detailCc = await peekSession(ocDir, "claude-jsonl:11111111-1111-4111-8111-111111111101", ccDir, cxDir, extra);
@@ -142,6 +145,8 @@ jobs:
               if (!detailCur || detailCur.messages.length < 2) throw new Error("Cursor peek failed on Bun");
               const detailAgy = await peekSession(ocDir, "antigravity-db:e1111111-1111-4111-8111-111111111111", ccDir, cxDir, extra);
               if (!detailAgy || detailAgy.messages.length < 2) throw new Error("Antigravity peek failed on Bun");
+              const detailPi = await peekSession(ocDir, "pi-jsonl:019b1111-1111-7111-8111-111111111111", ccDir, cxDir, extra);
+              if (!detailPi || detailPi.messages.length < 3 || detailPi.diffs.length !== 1) throw new Error("Pi peek failed on Bun");
               const resOc = await deleteSessions(ocDir, {
                 keys: ["sqlite-v2:ses_2x_dec_rag_102"],
                 createBackup: true,
@@ -185,7 +190,13 @@ jobs:
                 forceWhileRunning: true,
               }, ccDir, cxDir, extra);
               if (resAgy.deletedBySource["antigravity-db"] !== 2) throw new Error("Antigravity delete failed on Bun");
-              console.log("Bun 6-agent smoke check passed:", resOc.deletedKeys, resCc.deletedKeys, resCx.deletedKeys, resDsh.deletedKeys, resCur.deletedKeys, resAgy.deletedKeys);
+              const resPi = await deleteSessions(ocDir, {
+                keys: ["pi-jsonl:019b1111-1111-7111-8111-111111111111"],
+                createBackup: true,
+                forceWhileRunning: true,
+              }, ccDir, cxDir, extra);
+              if (resPi.deletedBySource["pi-jsonl"] !== 1) throw new Error("Pi delete failed on Bun");
+              console.log("Bun 7-agent smoke check passed:", resOc.deletedKeys, resCc.deletedKeys, resCx.deletedKeys, resDsh.deletedKeys, resCur.deletedKeys, resAgy.deletedKeys, resPi.deletedKeys);
             } finally {
               fs.rmSync(root, { recursive: true, force: true });
             }

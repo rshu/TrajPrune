@@ -15,6 +15,7 @@ import {
   HardDrive,
   Loader2,
   MessageSquare,
+  RefreshCw,
   Search,
   Square,
   Terminal,
@@ -43,9 +44,11 @@ interface Props {
   cursorAppDir: string;
   grokDir: string;
   antigravityDir: string;
+  piDir: string;
   selected: boolean;
   onToggleSelect: () => void;
   onPeekKey: (key: string) => void;
+  onRescan?: () => void;
   onClose: () => void;
 }
 
@@ -170,9 +173,11 @@ export function SessionPeekDrawer({
   cursorAppDir,
   grokDir,
   antigravityDir,
+  piDir,
   selected,
   onToggleSelect,
   onPeekKey,
+  onRescan,
   onClose,
 }: Props) {
   const [tab, setTab] = useState<PeekTab>("transcript");
@@ -316,6 +321,7 @@ export function SessionPeekDrawer({
                   cursorAppDir,
                   grokDir,
                   antigravityDir,
+                  piDir,
                 })}
                 download
                 title="Export full session JSON before deleting"
@@ -345,8 +351,25 @@ export function SessionPeekDrawer({
       )}
 
       {!loading && error && (
-        <div className="p-4 text-[13px] text-rose-700 dark:text-rose-300">
-          {error}
+        <div className="space-y-3 p-5 text-[13px]">
+          <div className="rounded-xl border border-rose-200 bg-rose-50/80 p-3.5 text-rose-900 dark:border-rose-500/35 dark:bg-rose-500/10 dark:text-rose-200">
+            <div className="font-semibold">Could not load session details</div>
+            <p className="mt-1 font-mono text-xs opacity-90">{error}</p>
+            <p className="mt-1.5 text-xs text-rose-800/80 dark:text-rose-200/75">
+              This session file may have been removed or rotated by its agent
+              since the last scan.
+            </p>
+          </div>
+          {onRescan && (
+            <button
+              type="button"
+              onClick={onRescan}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Rescan workspace
+            </button>
+          )}
         </div>
       )}
 
@@ -494,6 +517,21 @@ export function SessionPeekDrawer({
                         cls: "bg-amber-500 dark:bg-amber-400",
                       },
                     ]
+                  : s.agent === "pi"
+                  ? [
+                      {
+                        val: s.bytes.messages,
+                        cls: "bg-pink-500 dark:bg-pink-400",
+                      },
+                      {
+                        val: s.bytes.parts,
+                        cls: "bg-sky-500 dark:bg-sky-400",
+                      },
+                      {
+                        val: s.bytes.events,
+                        cls: "bg-amber-500 dark:bg-amber-400",
+                      },
+                    ]
                   : [
                       {
                         val: s.bytes.messages,
@@ -628,6 +666,25 @@ export function SessionPeekDrawer({
                       </span>
                     )}
                   </>
+                ) : s.agent === "pi" ? (
+                  <>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-2 w-2 rounded-full bg-pink-500 dark:bg-pink-400" />
+                      Messages {formatBytes(s.bytes.messages)}
+                    </span>
+                    {s.bytes.parts > 0 && (
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-sky-500 dark:bg-sky-400" />
+                        Tools &amp; system {formatBytes(s.bytes.parts)}
+                      </span>
+                    )}
+                    {s.bytes.events > 0 && (
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-amber-500 dark:bg-amber-400" />
+                        Tree &amp; metadata {formatBytes(s.bytes.events)}
+                      </span>
+                    )}
+                  </>
                 ) : (
                   <>
                     <span className="inline-flex items-center gap-1">
@@ -720,6 +777,23 @@ export function SessionPeekDrawer({
                     "Storage",
                     detail.eventBreakdown.length + detail.sampleEvents.length,
                     HardDrive,
+                  ],
+                  ["raw", "Raw JSON", null, Code2],
+                ] as const)
+              : s.agent === "pi"
+              ? ([
+                  [
+                    "transcript",
+                    "Transcript",
+                    detail.messages.length,
+                    MessageSquare,
+                  ],
+                  ["diffs", "Diffs", detail.diffs.length, FileDiff],
+                  [
+                    "events",
+                    "Tree",
+                    detail.eventBreakdown.reduce((acc, e) => acc + e.count, 0),
+                    GitBranch,
                   ],
                   ["raw", "Raw JSON", null, Code2],
                 ] as const)
@@ -929,6 +1003,8 @@ export function SessionPeekDrawer({
                             ? "Cursor message & tool breakdown"
                             : s.agent === "antigravity"
                             ? "Antigravity step type breakdown"
+                            : s.agent === "pi"
+                            ? "Pi JSONL entry breakdown"
                             : "Event log breakdown by type"}
                         </div>
                         <div className="divide-y divide-zinc-200/80 dark:divide-zinc-800/70">
@@ -949,6 +1025,8 @@ export function SessionPeekDrawer({
                                     s.agent === "cursor" ||
                                     s.agent === "antigravity"
                                   ? "items"
+                                  : s.agent === "pi"
+                                  ? "entries"
                                   : "rows"}{" "}
                                 ·{" "}
                                 <span className="font-medium text-amber-700 dark:text-amber-300">
@@ -974,6 +1052,8 @@ export function SessionPeekDrawer({
                             ? "Companion transcripts & AgentStores"
                             : s.agent === "antigravity"
                             ? "Trajectory DB & brain/ artifacts"
+                            : s.agent === "pi"
+                            ? "Session tree & lineage"
                             : `Latest ${detail.sampleEvents.length} events (preview)`}
                         </div>
                         {detail.sampleEvents.map((ev, i) => (

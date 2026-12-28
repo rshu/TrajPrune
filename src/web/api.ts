@@ -5,6 +5,9 @@ import type {
   DeleteResult,
   MaintenanceRequest,
   MaintenanceResult,
+  PathsCheckResponse,
+  RestoreBackupRequest,
+  RestoreBackupResult,
   RunningProcessInfo,
   ScanResponse,
   SessionDetail,
@@ -30,6 +33,8 @@ export interface BootstrapInfo {
   defaultGrokDir: string;
   antigravityDir: string;
   defaultAntigravityDir: string;
+  piDir: string;
+  defaultPiDir: string;
   initialProject?: string | null;
   demoMode: boolean;
 }
@@ -43,6 +48,7 @@ export interface DirParams {
   cursorAppDir?: string;
   grokDir?: string;
   antigravityDir?: string;
+  piDir?: string;
 }
 
 export interface ProcessesResponse {
@@ -53,6 +59,7 @@ export interface ProcessesResponse {
   deepseekProcesses: RunningProcessInfo[];
   cursorProcesses: RunningProcessInfo[];
   antigravityProcesses: RunningProcessInfo[];
+  piProcesses: RunningProcessInfo[];
   activeClaudeSessionIds: string[];
 }
 
@@ -110,6 +117,9 @@ function appendDirParams(params: URLSearchParams, dirs?: DirParams): void {
   if (dirs?.antigravityDir && dirs.antigravityDir.trim()) {
     params.set("antigravityDir", dirs.antigravityDir.trim());
   }
+  if (dirs?.piDir && dirs.piDir.trim()) {
+    params.set("piDir", dirs.piDir.trim());
+  }
 }
 
 function dirBodyFields(dirs?: DirParams) {
@@ -122,6 +132,7 @@ function dirBodyFields(dirs?: DirParams) {
     cursorAppDir: dirs?.cursorAppDir,
     grokDir: dirs?.grokDir,
     antigravityDir: dirs?.antigravityDir,
+    piDir: dirs?.piDir,
   };
 }
 
@@ -226,4 +237,33 @@ export async function postDeleteBackups(
     }),
   });
   return handleJson<DeleteBackupsResult>(res);
+}
+
+export async function postRestoreBackup(
+  req: RestoreBackupRequest,
+  dirs?: DirParams
+): Promise<RestoreBackupResult> {
+  const token = await ensureToken();
+  const res = await fetch("/api/backups/restore", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-TrajPrune-Token": token,
+    },
+    body: JSON.stringify({
+      ...req,
+      ...dirBodyFields(dirs),
+    }),
+  });
+  return handleJson<RestoreBackupResult>(res);
+}
+
+export async function fetchPathChecks(
+  dirs: DirParams
+): Promise<PathsCheckResponse> {
+  const params = new URLSearchParams();
+  appendDirParams(params, dirs);
+  const qs = params.toString();
+  const res = await fetch(`/api/paths/check${qs ? `?${qs}` : ""}`);
+  return handleJson<PathsCheckResponse>(res);
 }

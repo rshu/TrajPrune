@@ -9,12 +9,15 @@ import {
   createCursorDemoFixture,
   createDeepSeekDemoFixture,
   createDemoFixture,
+  createPiDemoFixture,
 } from "../src/server/fixtures.js";
 import { startServer, type RunningServer } from "../src/server/index.js";
 import type {
   DeleteBackupsResult,
   DeleteResult,
   MaintenanceResult,
+  PathsCheckResponse,
+  RestoreBackupResult,
   ScanResponse,
   SessionDetail,
 } from "../src/shared/types.js";
@@ -37,6 +40,7 @@ async function setupServer(): Promise<{
   cursorAppDir: string;
   grokDir: string;
   antigravityDir: string;
+  piDir: string;
 }> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ac-api-"));
   const opencodeDir = path.join(root, "opencode");
@@ -47,6 +51,7 @@ async function setupServer(): Promise<{
   const cursorAppDir = path.join(root, "cursor-app");
   const grokDir = path.join(root, "grok-home");
   const antigravityDir = path.join(root, "antigravity");
+  const piDir = path.join(root, "pi-agent");
   const fixedNow = new Date("2026-12-18T12:00:00Z").getTime();
   await createDemoFixture(opencodeDir, fixedNow);
   await createClaudeDemoFixture(claudeDir, fixedNow);
@@ -54,6 +59,7 @@ async function setupServer(): Promise<{
   await createDeepSeekDemoFixture(dshDir, fixedNow);
   await createCursorDemoFixture(cursorDir, cursorAppDir, grokDir, fixedNow);
   await createAntigravityDemoFixture(antigravityDir, fixedNow);
+  await createPiDemoFixture(piDir, fixedNow);
   const server = await startServer({
     dataDir: opencodeDir,
     claudeDir,
@@ -63,6 +69,7 @@ async function setupServer(): Promise<{
     cursorAppDir,
     grokDir,
     antigravityDir,
+    piDir,
     initialProject: "/Users/dev/projects/acme-web/",
     port: 0,
     demoMode: true,
@@ -81,13 +88,21 @@ async function setupServer(): Promise<{
     cursorAppDir,
     grokDir,
     antigravityDir,
+    piDir,
   };
 }
 
-describe("Local HTTP API (6 Agents: OpenCode + Claude Code + Codex + DeepSeek + Cursor/Grok + Antigravity)", () => {
-  it("scans, peeks, exports, enforces CSRF token, prunes bloat, and cleans sessions & backups across all 6 agents", async () => {
-    const { server, claudeDir, codexDir, dshDir, grokDir, antigravityDir } =
-      await setupServer();
+describe("Local HTTP API (7 Agents: OpenCode + Claude Code + Codex + DeepSeek + Cursor/Grok + Antigravity + Pi)", () => {
+  it("scans, peeks, exports, enforces CSRF token, prunes bloat, and cleans sessions & backups across all 7 agents", async () => {
+    const {
+      server,
+      claudeDir,
+      codexDir,
+      dshDir,
+      grokDir,
+      antigravityDir,
+      piDir,
+    } = await setupServer();
 
     const boot = (await (
       await fetch(`${server.url}/api/bootstrap`)
@@ -102,6 +117,7 @@ describe("Local HTTP API (6 Agents: OpenCode + Claude Code + Codex + DeepSeek + 
       cursorAppDir: string;
       grokDir: string;
       antigravityDir: string;
+      piDir: string;
       initialProject: string | null;
     };
     expect(boot.token).toBe(server.token);
@@ -111,6 +127,7 @@ describe("Local HTTP API (6 Agents: OpenCode + Claude Code + Codex + DeepSeek + 
     expect(boot.dshDir).toBe(dshDir);
     expect(boot.grokDir).toBe(grokDir);
     expect(boot.antigravityDir).toBe(antigravityDir);
+    expect(boot.piDir).toBe(piDir);
     expect(boot.initialProject).toBe("/Users/dev/projects/acme-web");
 
     const scan = (await (
@@ -122,7 +139,8 @@ describe("Local HTTP API (6 Agents: OpenCode + Claude Code + Codex + DeepSeek + 
     expect(scan.agents["deepseek-harness"].sessionCount).toBe(3);
     expect(scan.agents.cursor.sessionCount).toBe(6);
     expect(scan.agents.antigravity.sessionCount).toBe(3);
-    expect(scan.sessions.length).toBe(32);
+    expect(scan.agents.pi.sessionCount).toBe(3);
+    expect(scan.sessions.length).toBe(35);
     expect(scan.projectDirectoryExists).toBeDefined();
     expect(
       scan.projectDirectoryExists?.["/Users/dev/projects/acme-web"]
@@ -180,6 +198,14 @@ describe("Local HTTP API (6 Agents: OpenCode + Claude Code + Codex + DeepSeek + 
     ).json()) as SessionDetail;
     expect(peekAgy.summary.agent).toBe("antigravity");
     expect(peekAgy.messages.length).toBe(2);
+
+    const piKey = "pi-jsonl:019b1111-1111-7111-8111-111111111111";
+    const peekPi = (await (
+      await fetch(`${server.url}/api/session?key=${encodeURIComponent(piKey)}`)
+    ).json()) as SessionDetail;
+    expect(peekPi.summary.agent).toBe("pi");
+    expect(peekPi.messages.length).toBeGreaterThanOrEqual(3);
+    expect(peekPi.diffs.length).toBe(1);
 
     // Export sessions
     const exportCx = await fetch(
@@ -410,16 +436,63 @@ describe("Local HTTP API (6 Agents: OpenCode + Claude Code + Codex + DeepSeek + 
     });
     expect(agyMaintRes.status).toBe(200);
 
+    // Authorized Pi delete + maintenance (empty dirs + debug log)
+    const piDelRes = await fetch(`${server.url}/api/sessions/delete`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-TrajPrune-Token": boot.token,
+      },
+      body: JSON.stringify({
+        keys: [piKey],
+        createBackup: true,
+        forceWhileRunning: true,
+      }),
+    });
+    expect(piDelRes.status).toBe(200);
+    const piDelBody = (await piDelRes.json()) as DeleteResult;
+    expect(piDelBody.deletedBySource["pi-jsonl"]).toBe(1);
+    expect(piDelBody.piBackupPath).not.toBeNull();
+    expect(piDelBody.piBytesFreed).toBeGreaterThan(0);
+
+    const piEmptyMaintRes = await fetch(`${server.url}/api/maintenance`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-TrajPrune-Token": boot.token,
+      },
+      body: JSON.stringify({
+        action: "pi_purge_empty_dirs",
+      }),
+    });
+    expect(piEmptyMaintRes.status).toBe(200);
+
+    const piLogMaintRes = await fetch(`${server.url}/api/maintenance`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-TrajPrune-Token": boot.token,
+      },
+      body: JSON.stringify({
+        action: "pi_purge_debug_log",
+      }),
+    });
+    expect(piLogMaintRes.status).toBe(200);
+
     const finalScan = (await (
       await fetch(`${server.url}/api/scan`)
     ).json()) as ScanResponse;
     expect(finalScan.agents["deepseek-harness"].sessionCount).toBe(1);
     expect(finalScan.agents.cursor.sessionCount).toBe(3); // 2 grok + 1 migrated IDE
     expect(finalScan.agents.antigravity.sessionCount).toBe(1);
+    expect(finalScan.agents.pi.sessionCount).toBe(2);
     expect(finalScan.deepseekOverview.backups.length).toBe(1);
     expect(finalScan.cursorOverview.backups.length).toBe(2); // delete + empty-draft purge
     expect(finalScan.antigravityOverview.backups.length).toBe(1);
     expect(finalScan.antigravityOverview.orphanedBrainCount).toBe(0);
+    expect(finalScan.piOverview.backups.length).toBe(1);
+    expect(finalScan.piOverview.emptyProjectDirCount).toBe(0);
+    expect(finalScan.piOverview.debugLogBytes).toBe(0);
 
     // Delete DeepSeek, Cursor & Antigravity backups via API
     const dshBDel = await fetch(`${server.url}/api/backups/delete`, {
@@ -458,6 +531,18 @@ describe("Local HTTP API (6 Agents: OpenCode + Claude Code + Codex + DeepSeek + 
       }),
     });
     expect(agyBDel.status).toBe(200);
+    const piBDel = await fetch(`${server.url}/api/backups/delete`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-TrajPrune-Token": boot.token,
+      },
+      body: JSON.stringify({
+        names: finalScan.piOverview.backups.map((b) => b.name),
+        agent: "pi",
+      }),
+    });
+    expect(piBDel.status).toBe(200);
 
     const afterAllBackups = (await (
       await fetch(`${server.url}/api/scan`)
@@ -465,5 +550,161 @@ describe("Local HTTP API (6 Agents: OpenCode + Claude Code + Codex + DeepSeek + 
     expect(afterAllBackups.deepseekOverview.backups.length).toBe(0);
     expect(afterAllBackups.cursorOverview.backups.length).toBe(0);
     expect(afterAllBackups.antigravityOverview.backups.length).toBe(0);
+    expect(afterAllBackups.piOverview.backups.length).toBe(0);
+  });
+
+  it("validates storage paths live and restores safety backups across SQLite and JSONL agents", async () => {
+    const { server, opencodeDir, piDir, antigravityDir } = await setupServer();
+
+    const boot = (await (
+      await fetch(`${server.url}/api/bootstrap`)
+    ).json()) as { token: string };
+
+    // 1. Live path validation (existing, missing, and Pi parent dir normalization)
+    const piParent = fs.mkdtempSync(path.join(os.tmpdir(), "ac-pi-parent-"));
+    cleanups.push(() => fs.rmSync(piParent, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(piParent, "agent"), { recursive: true });
+    const missingDir = path.join(piParent, "does-not-exist");
+
+    const checkRes = await fetch(
+      `${server.url}/api/paths/check?opencodeDir=${encodeURIComponent(
+        opencodeDir
+      )}&claudeDir=${encodeURIComponent(
+        missingDir
+      )}&piDir=${encodeURIComponent(piParent)}`
+    );
+    expect(checkRes.status).toBe(200);
+    const checks = (await checkRes.json()) as PathsCheckResponse;
+    expect(checks.opencodeDir.exists).toBe(true);
+    expect(checks.opencodeDir.isDirectory).toBe(true);
+    expect(checks.opencodeDir.readable).toBe(true);
+    expect(checks.claudeDir.exists).toBe(false);
+    expect(checks.piDir.exists).toBe(true);
+    expect(checks.piDir.resolvedPath).toBe(path.join(piParent, "agent"));
+
+    // 2. Delete sessions with backups across OpenCode (SQLite + JSON), Pi (JSONL), and Antigravity (DB + folders)
+    const delRes = await fetch(`${server.url}/api/sessions/delete`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-TrajPrune-Token": boot.token,
+      },
+      body: JSON.stringify({
+        keys: [
+          "sqlite-v2:ses_2x_dec_rag_102",
+          "json-v1:ses_1x_json_logs_003",
+          "pi-jsonl:019b1111-1111-7111-8111-111111111111",
+          "antigravity-db:e1111111-1111-4111-8111-111111111111",
+        ],
+        includeChildren: true,
+        createBackup: true,
+        vacuumAfter: true,
+        forceWhileRunning: true,
+      }),
+    });
+    expect(delRes.status).toBe(200);
+
+    const midScan = (await (
+      await fetch(`${server.url}/api/scan`)
+    ).json()) as ScanResponse;
+    expect(midScan.agents.opencode.sessionCount).toBe(10);
+    expect(midScan.agents.pi.sessionCount).toBe(2);
+    expect(midScan.agents.antigravity.sessionCount).toBe(1);
+    expect(midScan.overview.backups.length).toBe(1);
+    expect(midScan.piOverview.backups.length).toBe(1);
+    expect(midScan.antigravityOverview.backups.length).toBe(1);
+
+    // 3. Enforce CSRF + reject path traversal on restore endpoint
+    const unauthRestore = await fetch(`${server.url}/api/backups/restore`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: midScan.piOverview.backups[0].name,
+        agent: "pi",
+      }),
+    });
+    expect(unauthRestore.status).toBe(403);
+
+    const badRestore = await fetch(`${server.url}/api/backups/restore`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-TrajPrune-Token": boot.token,
+      },
+      body: JSON.stringify({
+        name: "../../etc",
+        agent: "pi",
+        forceWhileRunning: true,
+      }),
+    });
+    expect(badRestore.status).toBeGreaterThanOrEqual(400);
+
+    // 4. Restore Pi, OpenCode, and Antigravity backups
+    const piRestoreRes = await fetch(`${server.url}/api/backups/restore`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-TrajPrune-Token": boot.token,
+      },
+      body: JSON.stringify({
+        name: midScan.piOverview.backups[0].name,
+        agent: "pi",
+        forceWhileRunning: true,
+      }),
+    });
+    expect(piRestoreRes.status).toBe(200);
+    const piRestore = (await piRestoreRes.json()) as RestoreBackupResult;
+    expect(piRestore.filesRestored).toBeGreaterThan(0);
+
+    const ocRestoreRes = await fetch(`${server.url}/api/backups/restore`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-TrajPrune-Token": boot.token,
+      },
+      body: JSON.stringify({
+        name: midScan.overview.backups[0].name,
+        agent: "opencode",
+        forceWhileRunning: true,
+      }),
+    });
+    expect(ocRestoreRes.status).toBe(200);
+    const ocRestore = (await ocRestoreRes.json()) as RestoreBackupResult;
+    expect(ocRestore.filesRestored).toBeGreaterThan(0);
+
+    const agyRestoreRes = await fetch(`${server.url}/api/backups/restore`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-TrajPrune-Token": boot.token,
+      },
+      body: JSON.stringify({
+        name: midScan.antigravityOverview.backups[0].name,
+        agent: "antigravity",
+        forceWhileRunning: true,
+      }),
+    });
+    expect(agyRestoreRes.status).toBe(200);
+    const agyRestore = (await agyRestoreRes.json()) as RestoreBackupResult;
+    expect(agyRestore.filesRestored).toBeGreaterThan(0);
+
+    // 5. Verify all deleted sessions reappeared and backup snapshots stayed preserved
+    const restoredScan = (await (
+      await fetch(`${server.url}/api/scan`)
+    ).json()) as ScanResponse;
+    expect(restoredScan.agents.opencode.sessionCount).toBe(12);
+    expect(restoredScan.agents.pi.sessionCount).toBe(3);
+    expect(restoredScan.agents.antigravity.sessionCount).toBe(3);
+    expect(restoredScan.overview.backups.length).toBe(1);
+    expect(restoredScan.piOverview.backups.length).toBe(1);
+    expect(restoredScan.antigravityOverview.backups.length).toBe(1);
+    expect(
+      fs.existsSync(path.join(piDir, ".trajprune-backups", piRestore.restoredName))
+    ).toBe(true);
+    expect(
+      fs.existsSync(
+        path.join(antigravityDir, ".trajprune-backups", agyRestore.restoredName)
+      )
+    ).toBe(true);
   });
 });

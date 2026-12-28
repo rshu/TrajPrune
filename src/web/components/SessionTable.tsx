@@ -5,15 +5,16 @@ import {
   ArrowUp,
   ArrowUpDown,
   Bot,
-  Check,
   ChevronLeft,
   ChevronRight,
   CornerDownRight,
   Eye,
   FileDiff,
+  FolderOpen,
   GitBranch,
   Inbox,
-  Minus,
+  Keyboard,
+  RotateCcw,
   Shield,
   Trash2,
 } from "lucide-react";
@@ -31,10 +32,12 @@ import {
   sourceBadgeClasses,
   sourceLabel,
 } from "../utils/format.js";
+import { CheckboxBox } from "./UiPrimitives.js";
 
 interface Props {
   sessions: SessionSummary[];
   totalCount: number;
+  hasActiveFilters?: boolean;
   filterKey?: string;
   selectedKeys: Set<string>;
   selectedBytes: number;
@@ -54,43 +57,28 @@ interface Props {
     orderedKeys: string[]
   ) => void;
   onSelectAllFiltered: () => void;
+  onSelectPage?: (pageKeys: string[]) => void;
   onUnselectAllFiltered: () => void;
   onClearSelection: () => void;
   onInvertSelection: () => void;
+  onInspectHiddenSelection?: () => void;
+  onResetFilters?: () => void;
+  onOpenPaths?: () => void;
+  onOpenShortcuts?: () => void;
   onPeek: (key: string) => void;
   onRequestDelete: () => void;
 }
 
-function CheckboxBox({
-  state,
-  tone = "rose",
-}: {
-  state: "unchecked" | "checked" | "indeterminate";
-  tone?: "rose" | "amber";
-}) {
-  const checkedCls =
-    tone === "amber"
-      ? "border-amber-500 bg-amber-500 text-white dark:border-amber-400 dark:bg-amber-500 dark:text-zinc-950"
-      : "border-rose-600 bg-rose-600 text-white dark:border-rose-500 dark:bg-rose-500 dark:text-white";
-  return (
-    <span
-      className={`inline-flex h-4 w-4 items-center justify-center rounded-[4px] border transition ${
-        state === "unchecked"
-          ? "border-zinc-300 bg-white group-hover:border-zinc-400 dark:border-zinc-700 dark:bg-zinc-900 dark:group-hover:border-zinc-500"
-          : checkedCls
-      }`}
-    >
-      {state === "checked" && <Check className="h-3 w-3" strokeWidth={2.75} />}
-      {state === "indeterminate" && (
-        <Minus className="h-3 w-3" strokeWidth={2.75} />
-      )}
-    </span>
-  );
+function formatCompactId(id: string): string {
+  if (id.length <= 16) return id;
+  const cleaned = id.replace(/^session-/, "");
+  return cleaned.length > 12 ? `${cleaned.slice(0, 8)}…` : cleaned;
 }
 
 export function SessionTable({
   sessions,
   totalCount,
+  hasActiveFilters = false,
   filterKey,
   selectedKeys,
   selectedBytes,
@@ -106,9 +94,14 @@ export function SessionTable({
   onToggleSelect,
   onRowClick,
   onSelectAllFiltered,
+  onSelectPage,
   onUnselectAllFiltered,
   onClearSelection,
   onInvertSelection,
+  onInspectHiddenSelection,
+  onResetFilters,
+  onOpenPaths,
+  onOpenShortcuts,
   onPeek,
   onRequestDelete,
 }: Props) {
@@ -195,7 +188,7 @@ export function SessionTable({
     );
   };
 
-  const colCount = compact ? 5 : 7;
+  const colCount = compact ? 4 : 7;
 
   return (
     <div className="flex flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-xs dark:border-zinc-800 dark:bg-zinc-900/50 dark:shadow-none">
@@ -241,6 +234,15 @@ export function SessionTable({
                   : "Unselect all"
                 : `Select all (${sessions.length.toLocaleString()})`}
             </button>
+            {sessions.length > pageSize && onSelectPage && (
+              <button
+                type="button"
+                onClick={() => onSelectPage(visibleSessions.map((s) => s.key))}
+                className="rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-xs text-zinc-600 transition hover:border-zinc-300 hover:text-zinc-900 active:scale-[0.98] dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200"
+              >
+                Select page ({visibleSessions.length})
+              </button>
+            )}
             {sessions.length > 0 && (
               <button
                 type="button"
@@ -272,14 +274,14 @@ export function SessionTable({
 
         <div className="flex flex-wrap items-center gap-2">
           {selectedOutsideView > 0 && (
-            <span
-              title={`${selectedOutsideView.toLocaleString()} additional selected session${
-                selectedOutsideView === 1 ? "" : "s"
-              } hidden by current tab or filter`}
-              className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1 font-mono text-[11px] font-medium tabular-nums text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300"
+            <button
+              type="button"
+              onClick={onInspectHiddenSelection}
+              title={`Click to review all ${selectedCount.toLocaleString()} selected sessions (including ${selectedOutsideView.toLocaleString()} outside current tab/filter)`}
+              className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1 font-mono text-[11px] font-medium tabular-nums text-amber-800 transition hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25"
             >
-              +{selectedOutsideView.toLocaleString()} hidden
-            </span>
+              +{selectedOutsideView.toLocaleString()} off-view · Review
+            </button>
           )}
           <button
             type="button"
@@ -298,7 +300,11 @@ export function SessionTable({
 
       {/* Table */}
       <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-left">
+        <table
+          className={`w-full border-collapse text-left ${
+            compact ? "table-fixed" : ""
+          }`}
+        >
           <thead>
             <tr className="border-b border-zinc-200 bg-zinc-50/80 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-400">
               <th className="w-10 px-3.5 py-2.5">
@@ -312,7 +318,7 @@ export function SessionTable({
                   }
                   className="group flex items-center"
                 >
-                  <CheckboxBox state={headerCheckboxState} tone="amber" />
+                  <CheckboxBox state={headerCheckboxState} />
                 </button>
               </th>
               <th className="px-3 py-2.5">
@@ -324,7 +330,9 @@ export function SessionTable({
                   Session {renderSortIcon("title")}
                 </button>
               </th>
-              <th className="w-28 px-3 py-2.5">Storage</th>
+              <th className={compact ? "w-24 px-2.5 py-2.5" : "w-28 px-3 py-2.5"}>
+                Storage
+              </th>
               {!compact && (
                 <th className="w-28 px-3 py-2.5">
                   <button
@@ -336,7 +344,7 @@ export function SessionTable({
                   </button>
                 </th>
               )}
-              <th className="w-32 px-3 py-2.5">
+              <th className={compact ? "w-28 px-2.5 py-2.5 text-right" : "w-32 px-3 py-2.5"}>
                 <button
                   type="button"
                   onClick={() => onSort("totalBytes")}
@@ -345,15 +353,17 @@ export function SessionTable({
                   Size {renderSortIcon("totalBytes")}
                 </button>
               </th>
-              <th className="w-36 px-3 py-2.5">
-                <button
-                  type="button"
-                  onClick={() => onSort("timeUpdated")}
-                  className="group inline-flex items-center gap-1.5 transition hover:text-zinc-900 dark:hover:text-zinc-100"
-                >
-                  Updated {renderSortIcon("timeUpdated")}
-                </button>
-              </th>
+              {!compact && (
+                <th className="w-36 px-3 py-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onSort("timeUpdated")}
+                    className="group inline-flex items-center gap-1.5 transition hover:text-zinc-900 dark:hover:text-zinc-100"
+                  >
+                    Updated {renderSortIcon("timeUpdated")}
+                  </button>
+                </th>
+              )}
               {!compact && (
                 <th className="w-20 px-3.5 py-2.5 text-right">Peek</th>
               )}
@@ -368,18 +378,43 @@ export function SessionTable({
           >
             {sessions.length === 0 ? (
               <tr>
-                <td colSpan={colCount} className="px-4 py-16 text-center">
-                  <div className="mx-auto flex max-w-xs flex-col items-center gap-2 text-zinc-500">
+                <td colSpan={colCount} className="px-4 py-14 text-center">
+                  <div className="mx-auto flex max-w-sm flex-col items-center gap-2 text-zinc-500">
                     <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-zinc-200 bg-zinc-50 text-zinc-400 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-500">
                       <Inbox className="h-5 w-5" />
                     </div>
                     <div className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
-                      No matching sessions
+                      {hasActiveFilters && totalCount > 0
+                        ? `No sessions match current filters (${totalCount.toLocaleString()} hidden)`
+                        : "No sessions stored for this view"}
                     </div>
                     <p className="text-xs text-zinc-500">
-                      Try adjusting your date range, storage filter, or search
-                      query.
+                      {hasActiveFilters && totalCount > 0
+                        ? "Clear one or more active filters to bring hidden sessions back into view."
+                        : "If this agent stores data in a custom directory, point TrajPrune to it via Storage Paths."}
                     </p>
+                    <div className="mt-1.5 flex items-center gap-2">
+                      {hasActiveFilters && onResetFilters && (
+                        <button
+                          type="button"
+                          onClick={onResetFilters}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Reset filters
+                        </button>
+                      )}
+                      {totalCount === 0 && onOpenPaths && (
+                        <button
+                          type="button"
+                          onClick={onOpenPaths}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                        >
+                          <FolderOpen className="h-3.5 w-3.5" />
+                          Configure storage paths
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </td>
               </tr>
@@ -481,7 +516,9 @@ export function SessionTable({
                             {s.title}
                           </div>
                           <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11.5px] text-zinc-500">
-                            <span className="truncate">{s.id}</span>
+                            <span className="shrink-0" title={s.id}>
+                              {formatCompactId(s.id)}
+                            </span>
                             {s.directory && (
                               <>
                                 <span>·</span>
@@ -493,17 +530,30 @@ export function SessionTable({
                                 </span>
                               </>
                             )}
+                            {s.model && !compact && (
+                              <>
+                                <span>·</span>
+                                <span
+                                  className="max-w-[170px] truncate text-zinc-500 dark:text-zinc-400"
+                                  title={s.model}
+                                >
+                                  {s.model.includes("/")
+                                    ? s.model.split("/").pop()
+                                    : s.model}
+                                </span>
+                              </>
+                            )}
                           </div>
                           {(s.isActive ||
                             s.gitBranch ||
                             s.threadKind === "guardian_review" ||
+                            s.threadKind === "fork" ||
                             ((s.agent === "codex" ||
                               s.agent === "deepseek-harness" ||
                               s.agent === "cursor" ||
                               s.agent === "antigravity") &&
                               s.isSubagent &&
                               s.threadKind !== "guardian_review") ||
-                            s.isCompressed ||
                             s.isMigratedLegacy ||
                             s.duplicateInSources.length > 0 ||
                             s.childKeys.length > 0 ||
@@ -515,6 +565,12 @@ export function SessionTable({
                                 <span className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300">
                                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                                   Live
+                                </span>
+                              )}
+                              {s.threadKind === "fork" && (
+                                <span className="inline-flex items-center gap-1 rounded-md border border-pink-300 bg-pink-50 px-1.5 py-0.5 text-[11px] font-medium text-pink-700 dark:border-pink-500/40 dark:bg-pink-500/15 dark:text-pink-300">
+                                  <GitBranch className="h-3 w-3" />
+                                  Forked
                                 </span>
                               )}
                               {s.threadKind === "guardian_review" && (
@@ -537,11 +593,6 @@ export function SessionTable({
                                       : ""}
                                   </span>
                                 )}
-                              {s.isCompressed && (
-                                <span className="rounded-md border border-zinc-200 bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400">
-                                  .zst
-                                </span>
-                              )}
                               {s.gitBranch && (
                                 <span className="inline-flex max-w-[180px] items-center gap-1 truncate rounded-md border border-zinc-200 bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300">
                                   <GitBranch className="h-3 w-3 shrink-0" />
@@ -636,6 +687,8 @@ export function SessionTable({
                             ? `${s.messageCount.toLocaleString()} blobs`
                             : s.agent === "antigravity"
                             ? `${s.messageCount.toLocaleString()} steps`
+                            : s.agent === "pi"
+                            ? `${s.messageCount.toLocaleString()} turns`
                             : `${s.messageCount.toLocaleString()} msgs`}
                         </div>
                         <div className="mt-0.5 truncate text-[11px] text-zinc-500">
@@ -661,6 +714,8 @@ export function SessionTable({
                             : s.agent === "antigravity"
                             ? s.agentNickname ||
                               (s.version === "pb" ? "legacy pb" : "sqlite + brain")
+                            : s.agent === "pi"
+                            ? s.originator || "jsonl tree"
                             : s.eventCount > 0
                             ? `${s.eventCount.toLocaleString()} events`
                             : s.partCount > 0
@@ -670,31 +725,17 @@ export function SessionTable({
                       </td>
                     )}
 
-                    <td className="px-3 py-3 align-top font-mono text-[13px] tabular-nums">
+                    <td
+                      className={`py-3 align-top font-mono text-[13px] tabular-nums ${
+                        compact ? "px-2.5 text-right" : "px-3"
+                      }`}
+                    >
                       <div className="font-medium text-zinc-900 dark:text-zinc-100">
                         {formatBytes(s.bytes.total)}
                       </div>
                       {compact ? (
                         <div className="mt-0.5 text-[11px] text-zinc-500">
-                          {s.agent === "claude-code" && (s.bloatBytes ?? 0) > 0
-                            ? `${formatBytes(s.bloatBytes!)} bloat`
-                            : s.agent === "deepseek-harness" &&
-                              (s.bloatBytes ?? 0) > 0
-                            ? `${formatBytes(s.bloatBytes!)} old gen`
-                            : s.agent === "antigravity" &&
-                              (s.bloatBytes ?? 0) > 0
-                            ? `${formatBytes(s.bloatBytes!)} step logs`
-                            : s.agent === "codex" &&
-                              (s.bytes.visualizations ?? 0) > 0
-                            ? `+${formatBytes(s.bytes.visualizations!)} media`
-                            : `${s.messageCount.toLocaleString()} ${
-                                s.agent === "codex" ||
-                                s.agent === "deepseek-harness"
-                                  ? "turns"
-                                  : s.agent === "antigravity"
-                                  ? "steps"
-                                  : "msgs"
-                              }`}
+                          {formatRelativeTime(s.timeUpdated)}
                         </div>
                       ) : s.agent === "claude-code" && (s.bloatBytes ?? 0) > 0 ? (
                         <div className="mt-0.5 text-[11px] text-orange-700 dark:text-orange-400/90">
@@ -715,6 +756,12 @@ export function SessionTable({
                         <div className="mt-0.5 text-[11px] text-indigo-700 dark:text-indigo-400/90">
                           +{formatBytes(s.bytes.visualizations!)} media
                         </div>
+                      ) : s.agent === "pi" ? (
+                        s.eventCount > 0 && (
+                          <div className="mt-0.5 text-[11px] text-zinc-500">
+                            {s.eventCount.toLocaleString()} entries
+                          </div>
+                        )
                       ) : (
                         s.bytes.events > 0 && (
                           <div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-400/90">
@@ -724,19 +771,21 @@ export function SessionTable({
                       )}
                     </td>
 
-                    <td
-                      className="px-3 py-3 align-top"
-                      title={`Updated: ${formatDateTime(
-                        s.timeUpdated
-                      )}\nCreated: ${formatDateTime(s.timeCreated)}`}
-                    >
-                      <div className="text-[13px] font-medium tabular-nums text-zinc-800 dark:text-zinc-200">
-                        {formatRelativeTime(s.timeUpdated)}
-                      </div>
-                      <div className="mt-0.5 font-mono text-[11px] tabular-nums text-zinc-500">
-                        {formatDateTime(s.timeUpdated)}
-                      </div>
-                    </td>
+                    {!compact && (
+                      <td
+                        className="px-3 py-3 align-top"
+                        title={`Updated: ${formatDateTime(
+                          s.timeUpdated
+                        )}\nCreated: ${formatDateTime(s.timeCreated)}`}
+                      >
+                        <div className="text-[13px] font-medium tabular-nums text-zinc-800 dark:text-zinc-200">
+                          {formatRelativeTime(s.timeUpdated)}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[11px] tabular-nums text-zinc-500">
+                          {formatDateTime(s.timeUpdated)}
+                        </div>
+                      </td>
+                    )}
 
                     {!compact && (
                       <td className="px-3.5 py-3 text-right align-top">
@@ -804,10 +853,33 @@ export function SessionTable({
               <span className="text-zinc-300 dark:text-zinc-700">·</span>
               <span className="inline-flex items-center gap-1">
                 <kbd className="rounded border border-zinc-300 bg-white px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400">
-                  ⌘/Ctrl
+                  x
                 </kbd>
-                <span>+ Click multi</span>
+                <span>mark &amp; next</span>
               </span>
+              <span className="text-zinc-300 dark:text-zinc-700">·</span>
+              <span className="inline-flex items-center gap-1">
+                <kbd className="rounded border border-zinc-300 bg-white px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400">
+                  /
+                </kbd>
+                <span>search</span>
+              </span>
+              {onOpenShortcuts && (
+                <>
+                  <span className="text-zinc-300 dark:text-zinc-700">·</span>
+                  <button
+                    type="button"
+                    onClick={onOpenShortcuts}
+                    className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-zinc-600 transition hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                  >
+                    <Keyboard className="h-3 w-3" />
+                    <span>All shortcuts</span>
+                    <kbd className="rounded border border-zinc-300 bg-white px-1 py-0.5 font-mono text-[10px] text-zinc-600 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400">
+                      ?
+                    </kbd>
+                  </button>
+                </>
+              )}
             </div>
           </div>
 

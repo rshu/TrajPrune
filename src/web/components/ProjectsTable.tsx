@@ -33,6 +33,7 @@ import {
   formatRelativeTime,
   shortenPath,
 } from "../utils/format.js";
+import { CheckboxBox } from "./UiPrimitives.js";
 
 type ProjectScopeFilter = "all" | "missing" | "bloat";
 
@@ -401,22 +402,28 @@ export function ProjectsTable({
           <thead>
             <tr className="border-b border-zinc-200/90 bg-zinc-50/50 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950/40 dark:text-zinc-400">
               <th className="w-10 px-4 py-2.5">
-                <input
-                  type="checkbox"
+                <button
+                  type="button"
                   aria-label="Select all visible projects"
-                  checked={allVisibleSelected}
-                  ref={(el) => {
-                    if (el) el.indeterminate = someVisibleSelected;
-                  }}
-                  onChange={() =>
+                  onClick={() =>
                     setSelection((prev) =>
                       allVisibleSelected
                         ? deselectKeysInView(prev, orderedVisibleKeys)
                         : selectKeysInView(prev, orderedVisibleKeys)
                     )
                   }
-                  className="h-4 w-4 cursor-pointer rounded accent-amber-500"
-                />
+                  className="group flex items-center"
+                >
+                  <CheckboxBox
+                    state={
+                      allVisibleSelected
+                        ? "checked"
+                        : someVisibleSelected
+                        ? "indeterminate"
+                        : "unchecked"
+                    }
+                  />
+                </button>
               </th>
               <th className="px-3 py-2.5">
                 <button
@@ -521,28 +528,34 @@ export function ProjectsTable({
                       if (target.closest("button") || target.closest("input")) {
                         return;
                       }
-                      handleToggleProject(p.key, e.shiftKey);
+                      if (e.shiftKey || e.metaKey || e.ctrlKey) {
+                        handleToggleProject(p.key, e.shiftKey);
+                        return;
+                      }
+                      onInspectProject(p.key);
                     }}
                     className={`group cursor-pointer transition-colors ${
                       checked
-                        ? "bg-amber-50/75 hover:bg-amber-50 dark:bg-amber-500/10 dark:hover:bg-amber-500/15"
+                        ? "bg-rose-50/80 hover:bg-rose-50 dark:bg-rose-500/[0.07] dark:hover:bg-rose-500/[0.11]"
                         : inPreview
-                        ? "bg-amber-50/40 dark:bg-amber-500/5"
+                        ? "bg-rose-50/90 dark:bg-rose-500/15"
                         : "hover:bg-zinc-50/90 dark:hover:bg-zinc-800/40"
                     }`}
                   >
-                    <td className="px-4 py-3 align-middle">
-                      <input
-                        type="checkbox"
+                    <td
+                      className="px-4 py-3 align-middle"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleToggleProject(p.key, e.shiftKey);
+                      }}
+                    >
+                      <button
+                        type="button"
                         aria-label={`Select project ${p.label}`}
-                        checked={checked}
-                        onChange={() => {}}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleToggleProject(p.key, e.shiftKey);
-                        }}
-                        className="h-4 w-4 cursor-pointer rounded accent-amber-500"
-                      />
+                        className="group flex items-center"
+                      >
+                        <CheckboxBox state={checked ? "checked" : "unchecked"} />
+                      </button>
                     </td>
 
                     <td className="max-w-md px-3 py-3 align-middle">
@@ -684,6 +697,10 @@ export function ProjectsTable({
                           <ExternalLink className="h-3 w-3" />
                           Sessions
                         </button>
+                        <span
+                          aria-hidden="true"
+                          className="mx-0.5 h-4 w-px bg-zinc-200 dark:bg-zinc-800"
+                        />
                         {p.bloatBytes > 0 && (
                           <button
                             type="button"

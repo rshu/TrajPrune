@@ -4,7 +4,8 @@ export type AgentId =
   | "codex"
   | "deepseek-harness"
   | "cursor"
-  | "antigravity";
+  | "antigravity"
+  | "pi";
 
 export type StorageSource =
   | "json-v1"
@@ -17,7 +18,8 @@ export type StorageSource =
   | "cursor-grok"
   | "cursor-vscdb"
   | "cursor-cli"
-  | "antigravity-db";
+  | "antigravity-db"
+  | "pi-jsonl";
 
 export type DateFilterMode = "all" | "within_days" | "older_than_days" | "between";
 
@@ -352,6 +354,24 @@ export interface AntigravityOverview {
   backups: BackupEntry[];
 }
 
+export interface PiOverview {
+  dataDir: string;
+  sessionsDir: string;
+  exists: boolean;
+  sessionCount: number;
+  projectDirCount: number;
+  emptyProjectDirCount: number;
+  branchedSessionCount: number;
+  compactedSessionCount: number;
+  forkedSessionCount: number;
+  sessionsDirBytes: number;
+  debugLogBytes: number;
+  packagesAndBinBytes: number;
+  activeSessionIds: string[];
+  runningProcesses: RunningProcessInfo[];
+  backups: BackupEntry[];
+}
+
 export interface AgentSummaryInfo {
   id: AgentId;
   label: string;
@@ -369,6 +389,7 @@ export interface ScanResponse {
   deepseekOverview: DeepSeekOverview;
   cursorOverview: CursorOverview;
   antigravityOverview: AntigravityOverview;
+  piOverview: PiOverview;
   agents: Record<AgentId, AgentSummaryInfo>;
   sessions: SessionSummary[];
   projects: string[];
@@ -423,6 +444,7 @@ export interface DeleteResult {
   deepseekBackupPath?: string | null;
   cursorBackupPath?: string | null;
   antigravityBackupPath?: string | null;
+  piBackupPath?: string | null;
   dbBytesBefore: number;
   dbBytesAfter: number;
   jsonBytesFreed: number;
@@ -431,6 +453,7 @@ export interface DeleteResult {
   deepseekBytesFreed?: number;
   cursorBytesFreed?: number;
   antigravityBytesFreed?: number;
+  piBytesFreed?: number;
   vacuumRan: boolean;
   warnings: string[];
 }
@@ -460,7 +483,9 @@ export type MaintenanceAction =
   | "agy_vacuum_db"
   | "agy_purge_orphaned_brain"
   | "agy_purge_step_logs"
-  | "agy_purge_aux_caches";
+  | "agy_purge_aux_caches"
+  | "pi_purge_empty_dirs"
+  | "pi_purge_debug_log";
 
 export interface MaintenanceRequest {
   action: MaintenanceAction;
@@ -489,6 +514,30 @@ export interface DeleteBackupsResult {
   warnings: string[];
 }
 
+export interface RestoreBackupRequest {
+  name: string;
+  agent: AgentId;
+  forceWhileRunning?: boolean;
+}
+
+export interface RestoreBackupResult {
+  restoredName: string;
+  agent: AgentId;
+  filesRestored: number;
+  bytesRestored: number;
+  warnings: string[];
+}
+
+export interface PathCheckStatus {
+  input: string;
+  resolvedPath: string;
+  exists: boolean;
+  isDirectory: boolean;
+  readable: boolean;
+}
+
+export type PathsCheckResponse = Record<string, PathCheckStatus>;
+
 export function agentForSource(source: StorageSource): AgentId {
   if (source === "claude-jsonl") return "claude-code";
   if (source === "codex-sqlite" || source === "codex-jsonl") return "codex";
@@ -501,6 +550,7 @@ export function agentForSource(source: StorageSource): AgentId {
     return "cursor";
   }
   if (source === "antigravity-db") return "antigravity";
+  if (source === "pi-jsonl") return "pi";
   return "opencode";
 }
 
@@ -534,7 +584,8 @@ export function parseSessionKey(
       source === "cursor-grok" ||
       source === "cursor-vscdb" ||
       source === "cursor-cli" ||
-      source === "antigravity-db") &&
+      source === "antigravity-db" ||
+      source === "pi-jsonl") &&
     isSafeSessionId(id)
   ) {
     return { source, id };

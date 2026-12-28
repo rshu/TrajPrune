@@ -3032,3 +3032,411 @@ export async function createAntigravityDemoFixture(
 
   return targetDir;
 }
+
+/**
+ * Generates a realistic synthetic Pi coding agent (`~/.pi/agent`) fixture:
+ * - Tree-structured v3 JSONL session with branches, compaction, labels, usage, edit diff, and session_info title
+ * - Forked v3 JSONL session (`parentSession`) with `! bash` execution
+ * - Legacy v2 JSONL session without `session_info` (title falls back to first user message)
+ * - Empty `--<encoded-cwd>--` project directory & `pi-debug.log` for maintenance actions
+ * - Protected `auth.json`, `settings.json`, `bin/`, `git/`, and `extensions/`
+ */
+export async function createPiDemoFixture(
+  targetDir: string,
+  nowMs = Date.now()
+): Promise<string> {
+  fs.mkdirSync(targetDir, { recursive: true });
+
+  const ts = (daysAgo: number, hourOffset = 0) =>
+    nowMs - daysAgo * DAY_MS + hourOffset * 3600 * 1000;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const fileStamp = (ms: number) => iso(ms).replace(/[:.]/g, "-");
+
+  const projWeb = "/Users/dev/projects/acme-web";
+  const projApi = "/Users/dev/projects/billing-api";
+  const projMl = "/Users/dev/projects/deep-swe";
+
+  const sessionsRoot = path.join(targetDir, "sessions");
+  const webDir = path.join(sessionsRoot, "--Users-dev-projects-acme-web--");
+  const apiDir = path.join(sessionsRoot, "--Users-dev-projects-billing-api--");
+  const mlDir = path.join(sessionsRoot, "--Users-dev-projects-deep-swe--");
+  const emptyDir = path.join(
+    sessionsRoot,
+    "--Users-dev-projects-archived-scratch--"
+  );
+  fs.mkdirSync(webDir, { recursive: true });
+  fs.mkdirSync(apiDir, { recursive: true });
+  fs.mkdirSync(mlDir, { recursive: true });
+  fs.mkdirSync(emptyDir, { recursive: true });
+
+  // 1. Branched + compacted v3 session with custom name, thinking, edit diff, and label
+  const s1Id = "019b1111-1111-7111-8111-111111111111";
+  const s1Created = ts(2, -3);
+  const s1Updated = ts(1, -1);
+  const s1Path = path.join(webDir, `${fileStamp(s1Created)}_${s1Id}.jsonl`);
+  writeJsonl(s1Path, [
+    {
+      type: "session",
+      version: 3,
+      id: s1Id,
+      timestamp: iso(s1Created),
+      cwd: projWeb,
+    },
+    {
+      type: "message",
+      id: "a1000001",
+      parentId: null,
+      timestamp: iso(s1Created),
+      message: {
+        role: "system",
+        content: "",
+        sections: {
+          preamble: "You are Pi, a fast terminal coding agent.",
+          cwd: projWeb,
+        },
+        toolsAdded: [{ name: "read" }, { name: "edit" }, { name: "bash" }],
+        timestamp: s1Created,
+      },
+    },
+    {
+      type: "thinking_level_change",
+      id: "a1000002",
+      parentId: "a1000001",
+      timestamp: iso(s1Created + 500),
+      thinkingLevel: "high",
+    },
+    {
+      type: "message",
+      id: "a1000003",
+      parentId: "a1000002",
+      timestamp: iso(s1Created + 1000),
+      message: {
+        role: "user",
+        content:
+          "Build a zero-copy NDJSON stream parser in src/stream/ndjson.ts that handles multi-byte UTF-8 boundaries cleanly.",
+        timestamp: s1Created + 1000,
+      },
+    },
+    // Abandoned alternate branch from a1000003
+    {
+      type: "message",
+      id: "dead0001",
+      parentId: "a1000003",
+      timestamp: iso(s1Created + 1500),
+      message: {
+        role: "assistant",
+        content: [
+          {
+            type: "text",
+            text: "Attempt 1: splitting buffers naively with toString('utf8') — abandoned due to split surrogate pairs.",
+          },
+        ],
+        api: "anthropic-messages",
+        provider: "anthropic",
+        model: "claude-sonnet-4-5",
+        usage: {
+          input: 1800,
+          output: 320,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 2120,
+          cost: { input: 0.0054, output: 0.0048, cacheRead: 0, cacheWrite: 0, total: 0.0102 },
+        },
+        stopReason: "stop",
+        timestamp: s1Created + 1500,
+      },
+    },
+    // Active branch via branch_summary
+    {
+      type: "branch_summary",
+      id: "a1000004",
+      parentId: "a1000003",
+      timestamp: iso(s1Created + 2000),
+      fromId: "dead0001",
+      summary:
+        "Abandoned naive Buffer.toString() splitting; switching to StringDecoder('utf8') with incremental newline scanning.",
+    },
+    {
+      type: "compaction",
+      id: "a1000005",
+      parentId: "a1000004",
+      timestamp: iso(s1Created + 3000),
+      summary:
+        "Agreed on StringDecoder('utf8') streaming parser design with bounded line buffers.",
+      firstKeptEntryId: "a1000004",
+      tokensBefore: 14200,
+    },
+    {
+      type: "model_change",
+      id: "a1000006",
+      parentId: "a1000005",
+      timestamp: iso(s1Created + 3500),
+      provider: "anthropic",
+      modelId: "claude-opus-4-5",
+    },
+    {
+      type: "usage",
+      id: "a1000007",
+      parentId: "a1000006",
+      timestamp: iso(s1Created + 3600),
+      kind: "cache_warm",
+      provider: "anthropic",
+      model: "claude-opus-4-5",
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 12000,
+        cacheWrite: 0,
+        totalTokens: 12000,
+        cost: { input: 0, output: 0, cacheRead: 0.0036, cacheWrite: 0, total: 0.0036 },
+      },
+    },
+    {
+      type: "message",
+      id: "a1000008",
+      parentId: "a1000007",
+      timestamp: iso(s1Updated - 2000),
+      message: {
+        role: "assistant",
+        content: [
+          {
+            type: "thinking",
+            thinking:
+              "Using StringDecoder('utf8') guarantees incomplete multi-byte sequences stay buffered across chunks without copying.",
+          },
+          {
+            type: "toolCall",
+            id: "call_edit_ndjson",
+            name: "edit",
+            arguments: {
+              path: "src/stream/ndjson.ts",
+              oldText: "const text = chunk.toString('utf8');",
+              newText: "const text = decoder.write(chunk);",
+            },
+          },
+          {
+            type: "text",
+            text: "Updated `src/stream/ndjson.ts` to stream chunks through `StringDecoder('utf8')` and flush trailing lines on EOF.",
+          },
+        ],
+        api: "anthropic-messages",
+        provider: "anthropic",
+        model: "claude-opus-4-5",
+        thinkingLevel: "high",
+        usage: {
+          input: 9400,
+          output: 1250,
+          cacheRead: 6200,
+          cacheWrite: 1100,
+          reasoning: 420,
+          totalTokens: 17950,
+          cost: {
+            input: 0.047,
+            output: 0.031,
+            cacheRead: 0.003,
+            cacheWrite: 0.006,
+            total: 0.087,
+          },
+        },
+        stopReason: "toolUse",
+        timestamp: s1Updated - 2000,
+      },
+    },
+    {
+      type: "message",
+      id: "a1000009",
+      parentId: "a1000008",
+      timestamp: iso(s1Updated - 1000),
+      message: {
+        role: "toolResult",
+        toolCallId: "call_edit_ndjson",
+        toolName: "edit",
+        content: [{ type: "text", text: "Successfully replaced text in src/stream/ndjson.ts." }],
+        isError: false,
+        timestamp: s1Updated - 1000,
+      },
+    },
+    {
+      type: "label",
+      id: "a1000010",
+      parentId: "a1000009",
+      timestamp: iso(s1Updated - 500),
+      targetId: "a1000008",
+      label: "decoder-fix",
+    },
+    {
+      type: "session_info",
+      id: "a1000011",
+      parentId: "a1000010",
+      timestamp: iso(s1Updated),
+      name: "Implement zero-copy NDJSON stream parser",
+    },
+  ]);
+  fs.utimesSync(s1Path, new Date(s1Updated), new Date(s1Updated));
+
+  // 2. Forked v3 session with direct `! bash` execution
+  const s2Id = "019b2222-2222-7222-8222-222222222222";
+  const s2Created = ts(4, -2);
+  const s2Updated = ts(4);
+  const s2Path = path.join(apiDir, `${fileStamp(s2Created)}_${s2Id}.jsonl`);
+  writeJsonl(s2Path, [
+    {
+      type: "session",
+      version: 3,
+      id: s2Id,
+      timestamp: iso(s2Created),
+      cwd: projApi,
+      parentSession: s1Path,
+    },
+    {
+      type: "message",
+      id: "b2000001",
+      parentId: null,
+      timestamp: iso(s2Created),
+      message: {
+        role: "user",
+        content: "Reuse the NDJSON parser for invoice webhook batch ingestion and benchmark 100k records.",
+        timestamp: s2Created,
+      },
+    },
+    {
+      type: "message",
+      id: "b2000002",
+      parentId: "b2000001",
+      timestamp: iso(s2Created + 2000),
+      message: {
+        role: "bashExecution",
+        command: "cargo test --release invoice_stream",
+        output: "test invoice_stream_100k ... ok (0.14s)\n".repeat(40),
+        exitCode: 0,
+        cancelled: false,
+        truncated: false,
+        timestamp: s2Created + 2000,
+      },
+    },
+    {
+      type: "message",
+      id: "b2000003",
+      parentId: "b2000002",
+      timestamp: iso(s2Updated),
+      message: {
+        role: "assistant",
+        content: [
+          {
+            type: "text",
+            text: "100k invoice webhook records parsed in 140ms with flat 12 MB RSS.",
+          },
+        ],
+        api: "openai-responses",
+        provider: "openai",
+        model: "gpt-5.2-codex",
+        usage: {
+          input: 5200,
+          output: 610,
+          cacheRead: 2400,
+          cacheWrite: 0,
+          totalTokens: 8210,
+          cost: { input: 0.015, output: 0.009, cacheRead: 0.001, cacheWrite: 0, total: 0.025 },
+        },
+        stopReason: "stop",
+        timestamp: s2Updated,
+      },
+    },
+    {
+      type: "session_info",
+      id: "b2000004",
+      parentId: "b2000003",
+      timestamp: iso(s2Updated),
+      name: "Benchmark 100k NDJSON invoice ingestion",
+    },
+  ]);
+  fs.utimesSync(s2Path, new Date(s2Updated), new Date(s2Updated));
+
+  // 3. Older v2 session (28 days old) without session_info (falls back to first user message)
+  const s3Id = "019b3333-3333-7333-8333-333333333333";
+  const s3Created = ts(29);
+  const s3Updated = ts(28);
+  const s3Path = path.join(mlDir, `${fileStamp(s3Created)}_${s3Id}.jsonl`);
+  writeJsonl(s3Path, [
+    {
+      type: "session",
+      version: 2,
+      id: s3Id,
+      timestamp: iso(s3Created),
+      cwd: projMl,
+    },
+    {
+      type: "message",
+      id: "c3000001",
+      parentId: null,
+      timestamp: iso(s3Created),
+      message: {
+        role: "user",
+        content: "Profile KV-cache paging overhead across 8xH100 evaluation workers",
+        timestamp: s3Created,
+      },
+    },
+    {
+      type: "message",
+      id: "c3000002",
+      parentId: "c3000001",
+      timestamp: iso(s3Updated),
+      message: {
+        role: "assistant",
+        content: [
+          {
+            type: "text",
+            text: "Pinned block-table allocations cut p95 step latency by 18.4%.\n" + "metric row ".repeat(180),
+          },
+        ],
+        api: "anthropic-messages",
+        provider: "anthropic",
+        model: "claude-sonnet-4-5",
+        usage: {
+          input: 14000,
+          output: 2100,
+          cacheRead: 8000,
+          cacheWrite: 0,
+          totalTokens: 24100,
+          cost: { input: 0.042, output: 0.031, cacheRead: 0.002, cacheWrite: 0, total: 0.075 },
+        },
+        stopReason: "stop",
+        timestamp: s3Updated,
+      },
+    },
+  ]);
+  fs.utimesSync(s3Path, new Date(s3Updated), new Date(s3Updated));
+
+  // Debug log for maintenance testing
+  fs.writeFileSync(
+    path.join(targetDir, "pi-debug.log"),
+    "[pi-debug] session tree loaded\n".repeat(380),
+    "utf8"
+  );
+
+  // Protected user config, credentials, binaries & packages (MUST NEVER be modified)
+  writeJson(path.join(targetDir, "auth.json"), {});
+  writeJson(path.join(targetDir, "settings.json"), {
+    lastChangelogVersion: "1.5.2",
+    theme: "dark",
+  });
+  writeJson(path.join(targetDir, "models-store.json"), {});
+  fs.mkdirSync(path.join(targetDir, "bin"), { recursive: true });
+  fs.writeFileSync(path.join(targetDir, "bin", "rg"), Buffer.alloc(8192, 0x7f));
+  fs.mkdirSync(path.join(targetDir, "git", "github.com", "example", "ext"), {
+    recursive: true,
+  });
+  fs.writeFileSync(
+    path.join(targetDir, "git", "github.com", "example", "ext", "README.md"),
+    "# Demo Pi extension package\n",
+    "utf8"
+  );
+  fs.mkdirSync(path.join(targetDir, "extensions"), { recursive: true });
+  fs.writeFileSync(
+    path.join(targetDir, "extensions", "helper.ts"),
+    "export default function() {}\n",
+    "utf8"
+  );
+
+  return targetDir;
+}

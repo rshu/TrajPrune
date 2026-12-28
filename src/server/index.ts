@@ -8,12 +8,15 @@ import type {
   DeleteBackupsRequest,
   DeleteRequest,
   MaintenanceRequest,
+  PathCheckStatus,
+  RestoreBackupRequest,
 } from "../shared/types.js";
 import { detectRunningAntigravity } from "./adapters/antigravity.js";
 import { detectRunningClaude } from "./adapters/claude-code.js";
 import { detectRunningCodex } from "./adapters/codex.js";
 import { detectRunningCursor } from "./adapters/cursor.js";
 import { detectRunningDeepSeek } from "./adapters/deepseek-harness.js";
+import { detectRunningPi, normalizePiAgentDir } from "./adapters/pi.js";
 import {
   deleteBackups,
   detectRunningOpencode,
@@ -26,10 +29,12 @@ import {
   resolveDefaultDataDir,
   resolveDefaultDeepSeekDir,
   resolveDefaultGrokDir,
+  resolveDefaultPiDir,
 } from "./safety.js";
 import {
   deleteSessions,
   peekSession,
+  restoreAgentBackup,
   runMaintenance,
   scanWorkspace,
   type ExtraWorkspaceDirs,
@@ -55,6 +60,7 @@ export interface ServerOptions {
   cursorAppDir?: string | null;
   grokDir?: string | null;
   antigravityDir?: string | null;
+  piDir?: string | null;
   port?: number;
   host?: string;
   demoMode?: boolean;
@@ -75,6 +81,7 @@ export interface RunningServer {
   cursorAppDir: string | null;
   grokDir: string | null;
   antigravityDir: string | null;
+  piDir: string | null;
   close(): Promise<void>;
 }
 
@@ -181,6 +188,10 @@ export async function startServer(
     options.antigravityDir === null
       ? null
       : expandUserPath(options.antigravityDir ?? resolveDefaultAntigravityDir());
+  const initialPiDir =
+    options.piDir === null
+      ? null
+      : expandUserPath(options.piDir ?? resolveDefaultPiDir());
   const demoMode = options.demoMode ?? false;
   const initialProject = options.initialProject
     ? normalizeProjectPath(expandUserPath(options.initialProject))
@@ -258,6 +269,7 @@ export async function startServer(
           params.get("antigravityDir"),
           initialAntigravityDir
         ),
+        piDir: resolveOptionalOverride(params.get("piDir"), initialPiDir),
       });
 
       const resolveExtraFromBody = (body: {
@@ -266,6 +278,7 @@ export async function startServer(
         cursorAppDir?: string;
         grokDir?: string;
         antigravityDir?: string;
+        piDir?: string;
       }): ExtraWorkspaceDirs => ({
         dshDir: resolveOptionalOverride(body.dshDir, initialDshDir),
         cursorDir: resolveOptionalOverride(body.cursorDir, initialCursorDir),
@@ -278,6 +291,7 @@ export async function startServer(
           body.antigravityDir,
           initialAntigravityDir
         ),
+        piDir: resolveOptionalOverride(body.piDir, initialPiDir),
       });
 
       // ---- API Routes ----
@@ -290,6 +304,7 @@ export async function startServer(
         const defaultCursorAppDir = resolveDefaultCursorAppDir();
         const defaultGrokDir = resolveDefaultGrokDir();
         const defaultAntigravityDir = resolveDefaultAntigravityDir();
+        const defaultPiDir = resolveDefaultPiDir();
         sendJson(res, 200, {
           token,
           dataDir: initialDataDir,
@@ -310,6 +325,8 @@ export async function startServer(
           defaultGrokDir,
           antigravityDir: initialAntigravityDir ?? "",
           defaultAntigravityDir,
+          piDir: initialPiDir ?? "",
+          defaultPiDir,
           initialProject,
           demoMode,
         });
@@ -398,6 +415,49 @@ export async function startServer(
         return;
       }
 
+      if (pathname === "/api/paths/check" && method === "GET") {
+        const keys = [
+          "opencodeDir",
+          "claudeDir",
+          "codexDir",
+          "dshDir",
+          "cursorDir",
+          "cursorAppDir",
+          "grokDir",
+          "antigravityDir",
+          "piDir",
+        ] as const;
+        const result: Record<string, PathCheckStatus> = {};
+        for (const k of keys) {
+          const raw = url.searchParams.get(k)?.trim() ?? "";
+          if (!raw) continue;
+          const expanded = expandUserPath(raw);
+          const resolvedPath =
+            k === "piDir" ? normalizePiAgentDir(expanded) : expanded;
+          let exists = false;
+          let isDirectory = false;
+          let readable = false;
+          try {
+            const st = fs.statSync(resolvedPath);
+            exists = true;
+            isDirectory = st.isDirectory();
+            fs.accessSync(resolvedPath, fs.constants.R_OK);
+            readable = true;
+          } catch {
+            // path missing or unreadable
+          }
+          result[k] = {
+            input: raw,
+            resolvedPath,
+            exists,
+            isDirectory,
+            readable,
+          };
+        }
+        sendJson(res, 200, result);
+        return;
+      }
+
       if (pathname === "/api/processes" && method === "GET") {
         const targetClaudeDir = resolveTargetClaudeDir(
           url.searchParams.get("claudeDir")
@@ -414,6 +474,7 @@ export async function startServer(
         const deepseekProcesses = detectRunningDeepSeek();
         const cursorProcesses = detectRunningCursor(targetGrokDir);
         const antigravityProcesses = detectRunningAntigravity();
+        const piProcesses = detectRunningPi();
         sendJson(res, 200, {
           runningProcesses: [
             ...opencodeProcesses,
@@ -422,6 +483,7 @@ export async function startServer(
             ...deepseekProcesses,
             ...cursorProcesses,
             ...antigravityProcesses,
+            ...piProcesses,
           ],
           opencodeProcesses,
           claudeProcesses: claude.runningProcesses,
@@ -429,6 +491,7 @@ export async function startServer(
           deepseekProcesses,
           cursorProcesses,
           antigravityProcesses,
+          piProcesses,
           activeClaudeSessionIds: Array.from(claude.activeSessionIds),
         });
         return;
@@ -460,6 +523,7 @@ export async function startServer(
             cursorAppDir?: string;
             grokDir?: string;
             antigravityDir?: string;
+            piDir?: string;
           }
         >(req);
         if (!Array.isArray(body.keys) || body.keys.length === 0) {
@@ -493,6 +557,7 @@ export async function startServer(
             cursorAppDir?: string;
             grokDir?: string;
             antigravityDir?: string;
+            piDir?: string;
           }
         >(req);
         if (!body.action) {
@@ -526,6 +591,7 @@ export async function startServer(
             cursorAppDir?: string;
             grokDir?: string;
             antigravityDir?: string;
+            piDir?: string;
           }
         >(req);
         if (!Array.isArray(body.names) || body.names.length === 0) {
@@ -577,12 +643,51 @@ export async function startServer(
                 body.antigravityDir,
                 initialAntigravityDir
               )
+            : body.agent === "pi"
+            ? (() => {
+                const raw = resolveOptionalOverride(body.piDir, initialPiDir);
+                return raw ? normalizePiAgentDir(raw) : null;
+              })()
             : resolveTargetOpencodeDir(body.opencodeDir ?? body.dir);
         if (!targetDir) {
           sendJson(res, 400, { error: "Target backup directory not configured" });
           return;
         }
         const result = deleteBackups(targetDir, body.names);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (pathname === "/api/backups/restore" && method === "POST") {
+        const body = await readJsonBody<
+          RestoreBackupRequest & {
+            dir?: string;
+            opencodeDir?: string;
+            claudeDir?: string;
+            codexDir?: string;
+            dshDir?: string;
+            cursorDir?: string;
+            cursorAppDir?: string;
+            grokDir?: string;
+            antigravityDir?: string;
+            piDir?: string;
+          }
+        >(req);
+        if (!body.name || !body.agent) {
+          sendJson(res, 400, { error: "name and agent are required" });
+          return;
+        }
+        const targetDir = resolveTargetOpencodeDir(body.opencodeDir ?? body.dir);
+        const targetClaudeDir = resolveTargetClaudeDir(body.claudeDir);
+        const targetCodexDir = resolveTargetCodexDir(body.codexDir);
+        const extra = resolveExtraFromBody(body);
+        const result = await restoreAgentBackup(
+          targetDir,
+          body,
+          targetClaudeDir,
+          targetCodexDir,
+          extra
+        );
         sendJson(res, 200, result);
         return;
       }
@@ -666,6 +771,7 @@ export async function startServer(
     cursorAppDir: initialCursorAppDir,
     grokDir: initialGrokDir,
     antigravityDir: initialAntigravityDir,
+    piDir: initialPiDir,
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));

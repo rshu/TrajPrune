@@ -14,6 +14,8 @@ import {
   type DeleteResult,
   type MaintenanceRequest,
   type MaintenanceResult,
+  type RestoreBackupRequest,
+  type RestoreBackupResult,
   type ScanResponse,
   type SessionDetail,
   type SessionSummary,
@@ -22,6 +24,7 @@ import {
 } from "../shared/types.js";
 import {
   deleteAntigravitySessions,
+  detectRunningAntigravity,
   emptyAntigravityOverview,
   peekAntigravitySession,
   runAntigravityMaintenance,
@@ -35,6 +38,7 @@ import {
 } from "./adapters/claude-code.js";
 import {
   deleteCodexSessions,
+  detectRunningCodex,
   emptyCodexOverview,
   peekCodexSession,
   runCodexMaintenance,
@@ -42,6 +46,7 @@ import {
 } from "./adapters/codex.js";
 import {
   deleteCursorSessions,
+  detectRunningCursor,
   emptyCursorOverview,
   peekCursorSession,
   runCursorMaintenance,
@@ -50,11 +55,21 @@ import {
 } from "./adapters/cursor.js";
 import {
   deleteDeepSeekSessions,
+  detectRunningDeepSeek,
   emptyDeepSeekOverview,
   peekDeepSeekSession,
   runDeepSeekMaintenance,
   scanDeepSeekHarness,
 } from "./adapters/deepseek-harness.js";
+import {
+  deletePiSessions,
+  detectRunningPi,
+  emptyPiOverview,
+  normalizePiAgentDir,
+  peekPiSession,
+  runPiMaintenance,
+  scanPi,
+} from "./adapters/pi.js";
 import {
   deleteJsonV1Sessions,
   getJsonV1Summary,
@@ -77,6 +92,8 @@ import {
   scanSqliteV2,
 } from "./adapters/sqlite-v2.js";
 import {
+  BACKUPS_DIR_NAME,
+  LEGACY_BACKUPS_DIR_NAMES,
   backupSqliteDb,
   createBackupDir,
   detectRunningOpencode,
@@ -96,6 +113,7 @@ export interface ExtraWorkspaceDirs {
   cursorAppDir?: string | null;
   grokDir?: string | null;
   antigravityDir?: string | null;
+  piDir?: string | null;
 }
 
 function resolveCursorDirsArg(
@@ -122,6 +140,7 @@ function emptySourceRecord(): Record<StorageSource, string[]> {
     "cursor-vscdb": [],
     "cursor-cli": [],
     "antigravity-db": [],
+    "pi-jsonl": [],
   };
 }
 
@@ -138,6 +157,7 @@ function emptySourceCountRecord(): Record<StorageSource, number> {
     "cursor-vscdb": 0,
     "cursor-cli": 0,
     "antigravity-db": 0,
+    "pi-jsonl": 0,
   };
 }
 
@@ -285,6 +305,15 @@ export async function scanWorkspace(
           sessions: [] as SessionSummary[],
         };
 
+  const piDir = extra?.piDir;
+  const piResult =
+    piDir && piDir.trim().length > 0
+      ? scanPi(piDir)
+      : {
+          overview: emptyPiOverview(piDir),
+          sessions: [] as SessionSummary[],
+        };
+
   const opencodeSessions = [
     ...v2Result.sessions,
     ...v1Result.sessions,
@@ -297,6 +326,7 @@ export async function scanWorkspace(
     ...dshResult.sessions,
     ...cursorResult.sessions,
     ...agyResult.sessions,
+    ...piResult.sessions,
   ];
   enrichRelationshipsAndDuplicates(sessions);
 
@@ -408,6 +438,9 @@ export async function scanWorkspace(
     agyOv.summariesDbBytes +
     agyOv.auxCacheBytes.total;
 
+  const piOv = piResult.overview;
+  const piTotalDiskBytes = piOv.sessionsDirBytes + piOv.debugLogBytes;
+
   const agents: Record<AgentId, AgentSummaryInfo> = {
     opencode: {
       id: "opencode",
@@ -467,6 +500,15 @@ export async function scanWorkspace(
       totalBytes: agyTotalDiskBytes,
       runningCount: agyOv.runningProcesses.length,
     },
+    pi: {
+      id: "pi",
+      label: "Pi",
+      dataDir: piOv.dataDir,
+      available: piOv.exists,
+      sessionCount: piOv.sessionCount,
+      totalBytes: piTotalDiskBytes,
+      runningCount: piOv.runningProcesses.length,
+    },
   };
 
   return {
@@ -501,6 +543,7 @@ export async function scanWorkspace(
         "cursor-vscdb": summarize(cursorOv.vscdbExists, cursorVscdbSessions),
         "cursor-cli": summarize(cursorOv.cliExists, cursorCliSessions),
         "antigravity-db": summarize(agyOv.exists, agyResult.sessions),
+        "pi-jsonl": summarize(piOv.exists, piResult.sessions),
       },
       orphanedEvents,
       migratedLegacyCount,
@@ -514,6 +557,7 @@ export async function scanWorkspace(
     deepseekOverview: dshOv,
     cursorOverview: cursorOv,
     antigravityOverview: agyOv,
+    piOverview: piOv,
     agents,
     sessions,
     projects: Array.from(projectSet).sort((a, b) => a.localeCompare(b)),
@@ -561,6 +605,13 @@ export async function peekSession(
       return null;
     }
     return peekAntigravitySession(extra.antigravityDir, parsed.id);
+  }
+
+  if (parsed.source === "pi-jsonl") {
+    if (!extra?.piDir || extra.piDir.trim().length === 0) {
+      return null;
+    }
+    return peekPiSession(extra.piDir, parsed.id);
   }
 
   const resolvedDir = path.resolve(dataDir);
@@ -760,6 +811,7 @@ export async function deleteSessions(
     bySource["cursor-vscdb"].length > 0 ||
     bySource["cursor-cli"].length > 0;
   let hasAgyWork = bySource["antigravity-db"].length > 0;
+  let hasPiWork = bySource["pi-jsonl"].length > 0;
 
   if (
     mode === "prune_bloat" &&
@@ -768,7 +820,8 @@ export async function deleteSessions(
       hasCodexWork ||
       hasDshWork ||
       hasCursorWork ||
-      hasAgyWork)
+      hasAgyWork ||
+      hasPiWork)
   ) {
     warnings.push(
       "Subagent/tool-result bloat pruning applies only to Claude Code sessions; other agent sessions were skipped."
@@ -783,12 +836,14 @@ export async function deleteSessions(
     bySource["cursor-vscdb"] = [];
     bySource["cursor-cli"] = [];
     bySource["antigravity-db"] = [];
+    bySource["pi-jsonl"] = [];
     hasSqliteWork = false;
     hasJsonWork = false;
     hasCodexWork = false;
     hasDshWork = false;
     hasCursorWork = false;
     hasAgyWork = false;
+    hasPiWork = false;
   }
 
   // Only enforce the OpenCode running-process guard when actually mutating OpenCode data
@@ -810,7 +865,8 @@ export async function deleteSessions(
     !hasCodexWork &&
     !hasDshWork &&
     !hasCursorWork &&
-    !hasAgyWork
+    !hasAgyWork &&
+    !hasPiWork
   ) {
     return {
       mode,
@@ -825,6 +881,7 @@ export async function deleteSessions(
       deepseekBackupPath: null,
       cursorBackupPath: null,
       antigravityBackupPath: null,
+      piBackupPath: null,
       dbBytesBefore: getFileSizeSafe(dbPath),
       dbBytesAfter: getFileSizeSafe(dbPath),
       jsonBytesFreed: 0,
@@ -833,6 +890,7 @@ export async function deleteSessions(
       deepseekBytesFreed: 0,
       cursorBytesFreed: 0,
       antigravityBytesFreed: 0,
+      piBytesFreed: 0,
       vacuumRan: false,
       warnings,
     };
@@ -860,11 +918,13 @@ export async function deleteSessions(
   let deepseekBytesFreed = 0;
   let cursorBytesFreed = 0;
   let antigravityBytesFreed = 0;
+  let piBytesFreed = 0;
   let claudeBackupPath: string | null = null;
   let codexBackupPath: string | null = null;
   let deepseekBackupPath: string | null = null;
   let cursorBackupPath: string | null = null;
   let antigravityBackupPath: string | null = null;
+  let piBackupPath: string | null = null;
   let rowsRemoved = 0;
   let eventsRemoved = 0;
   let vacuumRan = false;
@@ -1026,6 +1086,22 @@ export async function deleteSessions(
     warnings.push(...res.warnings);
   }
 
+  if (hasPiWork) {
+    if (!extra?.piDir || extra.piDir.trim().length === 0) {
+      throw new Error("Pi agent directory is not configured.");
+    }
+    const res = deletePiSessions(extra.piDir, bySource["pi-jsonl"], {
+      createBackup: req.createBackup,
+      forceWhileRunning: req.forceWhileRunning,
+    });
+    filesRemoved += res.filesRemoved;
+    piBytesFreed += res.bytesFreed;
+    piBackupPath = res.backupPath;
+    deletedBySource["pi-jsonl"] = res.deletedIds.length;
+    for (const id of res.deletedIds) deletedKeys.push(`pi-jsonl:${id}`);
+    warnings.push(...res.warnings);
+  }
+
   let dbBytesAfter =
     getFileSizeSafe(dbPath) +
     getFileSizeSafe(`${dbPath}-wal`) +
@@ -1068,12 +1144,14 @@ export async function deleteSessions(
       codexBackupPath ??
       deepseekBackupPath ??
       cursorBackupPath ??
-      antigravityBackupPath,
+      antigravityBackupPath ??
+      piBackupPath,
     claudeBackupPath,
     codexBackupPath,
     deepseekBackupPath,
     cursorBackupPath,
     antigravityBackupPath,
+    piBackupPath,
     dbBytesBefore,
     dbBytesAfter,
     jsonBytesFreed,
@@ -1082,6 +1160,7 @@ export async function deleteSessions(
     deepseekBytesFreed,
     cursorBytesFreed,
     antigravityBytesFreed,
+    piBytesFreed,
     vacuumRan,
     warnings,
   };
@@ -1128,6 +1207,13 @@ export async function runMaintenance(
       throw new Error("Antigravity directory is not configured.");
     }
     return runAntigravityMaintenance(extra.antigravityDir, req);
+  }
+
+  if (req.action.startsWith("pi_")) {
+    if (!extra?.piDir || extra.piDir.trim().length === 0) {
+      throw new Error("Pi agent directory is not configured.");
+    }
+    return runPiMaintenance(extra.piDir, req);
   }
 
   const resolvedDir = path.resolve(dataDir);
@@ -1272,4 +1358,359 @@ export async function runMaintenance(
   }
 
   throw new Error(`Unsupported maintenance action: ${String(req.action)}`);
+}
+
+function isSafeBackupName(name: string): boolean {
+  if (
+    !name ||
+    name === "." ||
+    name === ".." ||
+    name.includes("/") ||
+    name.includes("\\") ||
+    name.includes("\0") ||
+    path.basename(name) !== name
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function findBackupPathInRoot(rootDir: string, name: string): string | null {
+  const roots = [
+    path.resolve(rootDir, BACKUPS_DIR_NAME),
+    ...LEGACY_BACKUPS_DIR_NAMES.map((dir) => path.resolve(rootDir, dir)),
+  ];
+  for (const backupsRoot of roots) {
+    if (!fs.existsSync(backupsRoot)) continue;
+    const candidate = path.resolve(backupsRoot, name);
+    if (!candidate.startsWith(backupsRoot + path.sep)) continue;
+    try {
+      const lst = fs.lstatSync(candidate);
+      if (!lst.isSymbolicLink() && lst.isDirectory()) {
+        return candidate;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+function copyTreeMerge(
+  srcDir: string,
+  destRoot: string
+): { files: number; bytes: number } {
+  let files = 0;
+  let bytes = 0;
+  const resolvedDestRoot = path.resolve(destRoot);
+
+  const walk = (curSrc: string) => {
+    for (const entry of fs.readdirSync(curSrc, { withFileTypes: true })) {
+      const srcPath = path.join(curSrc, entry.name);
+      const rel = path.relative(srcDir, srcPath);
+      const destPath = path.resolve(resolvedDestRoot, rel);
+      if (
+        destPath !== resolvedDestRoot &&
+        !destPath.startsWith(resolvedDestRoot + path.sep)
+      ) {
+        continue;
+      }
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        fs.mkdirSync(destPath, { recursive: true });
+        walk(srcPath);
+      } else if (entry.isFile()) {
+        fs.mkdirSync(path.dirname(destPath), { recursive: true });
+        if (
+          destPath.endsWith(".db") ||
+          destPath.endsWith(".sqlite") ||
+          destPath.endsWith(".vscdb")
+        ) {
+          fs.rmSync(`${destPath}-wal`, { force: true });
+          fs.rmSync(`${destPath}-shm`, { force: true });
+        }
+        fs.copyFileSync(srcPath, destPath);
+        files += 1;
+        bytes += getFileSizeSafe(destPath);
+      }
+    }
+  };
+
+  if (fs.existsSync(srcDir)) walk(srcDir);
+  return { files, bytes };
+}
+
+function restoreSqliteFile(
+  srcFile: string,
+  destFile: string
+): { files: number; bytes: number } {
+  fs.mkdirSync(path.dirname(destFile), { recursive: true });
+  // Remove stale WAL/SHM files so the self-contained VACUUM INTO backup opens cleanly
+  fs.rmSync(`${destFile}-wal`, { force: true });
+  fs.rmSync(`${destFile}-shm`, { force: true });
+  fs.copyFileSync(srcFile, destFile);
+  return { files: 1, bytes: getFileSizeSafe(destFile) };
+}
+
+export async function restoreAgentBackup(
+  dataDir: string,
+  req: RestoreBackupRequest,
+  claudeDir?: string | null,
+  codexDir?: string | null,
+  extra?: ExtraWorkspaceDirs
+): Promise<RestoreBackupResult> {
+  const name = typeof req.name === "string" ? req.name.trim() : "";
+  if (!isSafeBackupName(name)) {
+    throw new Error(`Invalid backup name: ${String(req.name)}`);
+  }
+
+  const agent = req.agent;
+  const force = Boolean(req.forceWhileRunning);
+  const warnings: string[] = [];
+
+  // Enforce running-process guard before restoring live agent files or SQLite DBs
+  if (!force) {
+    if (agent === "opencode") {
+      const running = detectRunningOpencode();
+      if (running.length > 0) {
+        throw new Error(
+          `OpenCode is currently running (PID ${running
+            .map((p) => p.pid)
+            .join(", ")}). Close OpenCode before restoring a backup, or enable force override.`
+        );
+      }
+    } else if (agent === "codex") {
+      const running = detectRunningCodex();
+      if (running.length > 0) {
+        throw new Error(
+          `Codex is currently running (PID ${running
+            .map((p) => p.pid)
+            .join(", ")}). Close Codex before restoring a backup, or enable force override.`
+        );
+      }
+    } else if (agent === "deepseek-harness") {
+      const running = detectRunningDeepSeek();
+      if (running.length > 0) {
+        throw new Error(
+          `DeepSeek Harness is currently running (PID ${running
+            .map((p) => p.pid)
+            .join(", ")}). Close DeepSeek Harness before restoring a backup, or enable force override.`
+        );
+      }
+    } else if (agent === "cursor") {
+      const running = detectRunningCursor(extra?.grokDir);
+      if (running.length > 0) {
+        throw new Error(
+          `Cursor / Grok Build is currently running (PID ${running
+            .map((p) => p.pid)
+            .join(", ")}). Close Cursor / Grok Build before restoring a backup, or enable force override.`
+        );
+      }
+    } else if (agent === "antigravity") {
+      const running = detectRunningAntigravity();
+      if (running.length > 0) {
+        throw new Error(
+          `Antigravity is currently running (PID ${running
+            .map((p) => p.pid)
+            .join(", ")}). Close Antigravity before restoring a backup, or enable force override.`
+        );
+      }
+    } else if (agent === "pi") {
+      const running = detectRunningPi();
+      if (running.length > 0) {
+        throw new Error(
+          `Pi agent is currently running (PID ${running
+            .map((p) => p.pid)
+            .join(", ")}). Close Pi before restoring a backup, or enable force override.`
+        );
+      }
+    }
+  }
+
+  let filesRestored = 0;
+  let bytesRestored = 0;
+
+  if (agent === "opencode") {
+    const root = path.resolve(dataDir);
+    const backupDir = findBackupPathInRoot(root, name);
+    if (!backupDir) throw new Error(`OpenCode backup not found: ${name}`);
+
+    const dbDest = resolveDbPath(root);
+    const dbBase = path.basename(dbDest);
+    const dbSrc = path.join(backupDir, dbBase);
+    if (fs.existsSync(dbSrc)) {
+      const r = restoreSqliteFile(dbSrc, dbDest);
+      filesRestored += r.files;
+      bytesRestored += r.bytes;
+    }
+    for (const sub of ["json-v1-storage", "storage"]) {
+      const subDir = path.join(backupDir, sub);
+      if (fs.existsSync(subDir)) {
+        const r = copyTreeMerge(subDir, path.join(root, "storage"));
+        filesRestored += r.files;
+        bytesRestored += r.bytes;
+      }
+    }
+  } else if (agent === "claude-code") {
+    if (!claudeDir || !claudeDir.trim()) {
+      throw new Error("Claude Code directory is not configured.");
+    }
+    const root = path.resolve(claudeDir);
+    const backupDir = findBackupPathInRoot(root, name);
+    if (!backupDir) throw new Error(`Claude Code backup not found: ${name}`);
+    const payload = path.join(backupDir, "claude-code");
+    const r = copyTreeMerge(fs.existsSync(payload) ? payload : backupDir, root);
+    filesRestored += r.files;
+    bytesRestored += r.bytes;
+  } else if (agent === "codex") {
+    if (!codexDir || !codexDir.trim()) {
+      throw new Error("Codex directory is not configured.");
+    }
+    const root = path.resolve(codexDir);
+    const backupDir = findBackupPathInRoot(root, name);
+    if (!backupDir) throw new Error(`Codex backup not found: ${name}`);
+    const sub = path.join(backupDir, "codex");
+    if (fs.existsSync(sub)) {
+      const r = copyTreeMerge(sub, root);
+      filesRestored += r.files;
+      bytesRestored += r.bytes;
+    }
+    for (const entry of fs.readdirSync(backupDir, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith(".sqlite")) {
+        const r = restoreSqliteFile(
+          path.join(backupDir, entry.name),
+          path.join(root, entry.name)
+        );
+        filesRestored += r.files;
+        bytesRestored += r.bytes;
+      }
+    }
+  } else if (agent === "deepseek-harness") {
+    if (!extra?.dshDir || !extra.dshDir.trim()) {
+      throw new Error("DeepSeek Harness directory is not configured.");
+    }
+    const root = path.resolve(extra.dshDir);
+    const backupDir = findBackupPathInRoot(root, name);
+    if (!backupDir) throw new Error(`DeepSeek backup not found: ${name}`);
+    const sub = path.join(backupDir, "dsh");
+    const r = copyTreeMerge(fs.existsSync(sub) ? sub : backupDir, root);
+    filesRestored += r.files;
+    bytesRestored += r.bytes;
+  } else if (agent === "antigravity") {
+    if (!extra?.antigravityDir || !extra.antigravityDir.trim()) {
+      throw new Error("Antigravity directory is not configured.");
+    }
+    const root = path.resolve(extra.antigravityDir);
+    const backupDir = findBackupPathInRoot(root, name);
+    if (!backupDir) throw new Error(`Antigravity backup not found: ${name}`);
+    const sub = path.join(backupDir, "antigravity");
+    if (fs.existsSync(sub)) {
+      const r = copyTreeMerge(sub, root);
+      filesRestored += r.files;
+      bytesRestored += r.bytes;
+    }
+    const sumDb = path.join(backupDir, "conversation_summaries.db");
+    if (fs.existsSync(sumDb)) {
+      const r = restoreSqliteFile(
+        sumDb,
+        path.join(root, "conversation_summaries.db")
+      );
+      filesRestored += r.files;
+      bytesRestored += r.bytes;
+    }
+  } else if (agent === "pi") {
+    if (!extra?.piDir || !extra.piDir.trim()) {
+      throw new Error("Pi agent directory is not configured.");
+    }
+    const root = normalizePiAgentDir(extra.piDir);
+    const backupDir = findBackupPathInRoot(root, name);
+    if (!backupDir) throw new Error(`Pi backup not found: ${name}`);
+    const sessSub = path.join(backupDir, "sessions");
+    if (fs.existsSync(sessSub)) {
+      const r = copyTreeMerge(sessSub, path.join(root, "sessions"));
+      filesRestored += r.files;
+      bytesRestored += r.bytes;
+    } else {
+      const r = copyTreeMerge(backupDir, root);
+      filesRestored += r.files;
+      bytesRestored += r.bytes;
+    }
+  } else if (agent === "cursor") {
+    const cursorDir = extra?.cursorDir?.trim()
+      ? path.resolve(extra.cursorDir)
+      : "";
+    const cursorAppDir = extra?.cursorAppDir?.trim()
+      ? path.resolve(extra.cursorAppDir)
+      : "";
+    const grokDir = extra?.grokDir?.trim() ? path.resolve(extra.grokDir) : "";
+    const candidateRoots = Array.from(
+      new Set([cursorDir, grokDir, cursorAppDir].filter(Boolean))
+    );
+    let backupDir: string | null = null;
+    for (const root of candidateRoots) {
+      backupDir = findBackupPathInRoot(root, name);
+      if (backupDir) break;
+    }
+    if (!backupDir) throw new Error(`Cursor / Grok backup not found: ${name}`);
+
+    const restoreSub = (subName: string, dest: string) => {
+      if (!dest) return;
+      const src = path.join(backupDir!, subName);
+      if (fs.existsSync(src)) {
+        const r = copyTreeMerge(src, dest);
+        filesRestored += r.files;
+        bytesRestored += r.bytes;
+      }
+    };
+    restoreSub("grok", grokDir);
+    restoreSub("cursor-cli", cursorDir);
+    restoreSub("cursor-transcripts", cursorDir);
+    restoreSub("cursor-stores", cursorAppDir || cursorDir);
+    restoreSub("cursor-orphans", cursorDir || cursorAppDir);
+
+    const dataDb = path.join(backupDir, "data.sqlite");
+    if (fs.existsSync(dataDb) && grokDir) {
+      const r = restoreSqliteFile(
+        dataDb,
+        path.join(grokDir, "agent-host-daemon", "data.sqlite")
+      );
+      filesRestored += r.files;
+      bytesRestored += r.bytes;
+    }
+    const vscdb = path.join(backupDir, "state.vscdb");
+    if (fs.existsSync(vscdb) && cursorAppDir) {
+      const r = restoreSqliteFile(
+        vscdb,
+        path.join(cursorAppDir, "User", "globalStorage", "state.vscdb")
+      );
+      filesRestored += r.files;
+      bytesRestored += r.bytes;
+    }
+    const searchDb = path.join(backupDir, "conversation-search.db");
+    if (fs.existsSync(searchDb) && cursorAppDir) {
+      const r = restoreSqliteFile(
+        searchDb,
+        path.join(
+          cursorAppDir,
+          "User",
+          "globalStorage",
+          "conversation-search.db"
+        )
+      );
+      filesRestored += r.files;
+      bytesRestored += r.bytes;
+    }
+  }
+
+  if (filesRestored === 0) {
+    warnings.push("Backup folder contained no restorable files.");
+  }
+
+  return {
+    restoredName: name,
+    agent,
+    filesRestored,
+    bytesRestored,
+    warnings,
+  };
 }

@@ -1,10 +1,14 @@
 import {
   ArrowUpRight,
   Bot,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Database,
   FileText,
   FolderArchive,
+  FolderOpen,
+  GitBranch,
   HardDrive,
   History,
   Shield,
@@ -20,6 +24,7 @@ import {
   CursorLogo,
   DeepSeekLogo,
   OpenCodeLogo,
+  PiLogo,
 } from "./AgentIcons.js";
 import type {
   AgentId,
@@ -29,6 +34,7 @@ import type {
   CodexOverview,
   CursorOverview,
   DeepSeekOverview,
+  PiOverview,
   StorageOverview,
   StorageSource,
 } from "../../shared/types.js";
@@ -43,13 +49,17 @@ interface Props {
   deepseekOverview: DeepSeekOverview;
   cursorOverview: CursorOverview;
   antigravityOverview: AntigravityOverview;
+  piOverview: PiOverview;
   agents: Record<AgentId, AgentSummaryInfo>;
   activeSources: StorageSource[];
   activeRoleFilter: "all" | "root" | "subagents" | "guardian";
+  collapsed?: boolean;
+  onToggleCollapsed?: () => void;
   onSelectAgent: (agent: "all" | AgentId) => void;
   onToggleSource: (source: StorageSource) => void;
   onToggleRoleFilter: (role: "all" | "root" | "subagents" | "guardian") => void;
   onOpenMaintenance: (agent?: AgentId) => void;
+  onOpenPaths: () => void;
   onFilterLegacyDuplicates: () => void;
 }
 
@@ -61,13 +71,17 @@ export function StorageOverviewCards({
   deepseekOverview,
   cursorOverview,
   antigravityOverview,
+  piOverview,
   agents,
   activeSources,
   activeRoleFilter,
+  collapsed = false,
+  onToggleCollapsed,
   onSelectAgent,
   onToggleSource,
   onToggleRoleFilter,
   onOpenMaintenance,
+  onOpenPaths,
   onFilterLegacyDuplicates,
 }: Props) {
   const j1 = overview.sources["json-v1"];
@@ -167,8 +181,16 @@ export function StorageOverviewCards({
     0
   );
 
+  // Pi metrics
+  const piDisk = agents.pi.totalBytes;
+  const piReclaim = piOverview.debugLogBytes;
+  const piBackupsBytes = piOverview.backups.reduce(
+    (sum, b) => sum + b.bytes,
+    0
+  );
+
   // ---------------------------------------------------------------------------
-  // View 1: All Agents Executive Overview (Scalable for 6+ trajectory formats)
+  // View 1: All Agents Executive Overview (Scalable for 7+ trajectory formats)
   // ---------------------------------------------------------------------------
   if (activeAgent === "all") {
     const diskByAgent: Record<AgentId, number> = {
@@ -178,6 +200,7 @@ export function StorageOverviewCards({
       "deepseek-harness": dshDisk,
       cursor: cursorDisk,
       antigravity: agyDisk,
+      pi: piDisk,
     };
     const combinedDisk = AGENT_ORDER.reduce(
       (sum, id) => sum + diskByAgent[id],
@@ -193,21 +216,24 @@ export function StorageOverviewCards({
       codexReclaim +
       dshReclaim +
       cursorReclaim +
-      agyReclaim;
+      agyReclaim +
+      piReclaim;
     const totalBackupsCount =
       overview.backups.length +
       claudeOverview.backups.length +
       codexOverview.backups.length +
       deepseekOverview.backups.length +
       cursorOverview.backups.length +
-      antigravityOverview.backups.length;
+      antigravityOverview.backups.length +
+      piOverview.backups.length;
     const totalBackupsBytes =
       opencodeBackupsBytes +
       claudeBackupsBytes +
       codexBackupsBytes +
       dshBackupsBytes +
       cursorBackupsBytes +
-      agyBackupsBytes;
+      agyBackupsBytes +
+      piBackupsBytes;
 
     const totalMigratedDupes =
       overview.migratedLegacyCount + cursorOverview.migratedDuplicateCount;
@@ -219,26 +245,64 @@ export function StorageOverviewCards({
     const LargestIcon = largestMeta.icon;
     const liveTotal =
       claudeOverview.activeSessionIds.length +
-      antigravityOverview.activeSessionIds.length;
+      antigravityOverview.activeSessionIds.length +
+      piOverview.activeSessionIds.length;
 
     return (
-      <div className="space-y-3">
+      <div className="space-y-2.5">
         {/* Compact Interactive Multi-Agent Footprint Bar */}
-        <div className="rounded-xl border border-zinc-200 bg-white px-4 py-3 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/70 dark:shadow-none">
+        <div className="rounded-xl border border-zinc-200 bg-white px-4 py-2.5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/70 dark:shadow-none">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-baseline gap-2.5">
-              <span className="text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+            <div className="flex flex-wrap items-baseline gap-2.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                 Unified Footprint
               </span>
-              <span className="font-mono text-lg font-semibold tracking-tight tabular-nums text-zinc-900 dark:text-zinc-50">
+              <span className="font-mono text-base font-semibold tracking-tight tabular-nums text-zinc-900 dark:text-zinc-50">
                 {formatBytes(combinedDisk)}
               </span>
               <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                across {detectedList.length} of {AGENT_ORDER.length} agents
+                {combinedSessions.toLocaleString()} sessions ·{" "}
+                {detectedList.length}/{AGENT_ORDER.length} agents
+                {combinedReclaim > 0 && (
+                  <>
+                    {" "}
+                    ·{" "}
+                    <span className="font-mono font-medium text-amber-700 dark:text-amber-300">
+                      ~{formatBytes(combinedReclaim)} reclaimable
+                    </span>
+                  </>
+                )}
               </span>
             </div>
+            {onToggleCollapsed && (
+              <button
+                type="button"
+                onClick={onToggleCollapsed}
+                title={
+                  collapsed
+                    ? "Expand overview summary cards"
+                    : "Collapse summary cards to show more rows"
+                }
+                aria-label={
+                  collapsed
+                    ? "Expand overview summary cards"
+                    : "Collapse summary cards"
+                }
+                className="inline-flex h-6 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+              >
+                {collapsed ? (
+                  <ChevronDown className="h-3 w-3" />
+                ) : (
+                  <ChevronUp className="h-3 w-3" />
+                )}
+                <span className="hidden sm:inline">
+                  {collapsed ? "Details" : "Compact"}
+                </span>
+              </button>
+            )}
+          </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
               {AGENT_ORDER.filter(
                 (id) => agents[id]?.available || diskByAgent[id] > 0
               ).map((id) => {
@@ -274,11 +338,10 @@ export function StorageOverviewCards({
                   </button>
                 );
               })}
-            </div>
           </div>
 
           {combinedDisk > 0 && (
-            <div className="mt-2.5 flex h-2 w-full overflow-hidden rounded-full bg-zinc-200/80 dark:bg-zinc-800">
+            <div className="mt-2 flex h-1.5 w-full overflow-hidden rounded-full bg-zinc-200/80 dark:bg-zinc-800">
               {AGENT_ORDER.map((id) => {
                 const bytes = diskByAgent[id];
                 if (bytes <= 0) return null;
@@ -302,10 +365,11 @@ export function StorageOverviewCards({
           )}
         </div>
 
-        {/* 4 Constant-Height Executive KPI Cards */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {/* 4 Constant-Height Executive KPI Cards (auto-hidden when compact/peeking) */}
+        {!collapsed && (
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
           {/* 1. Total Sessions */}
-          <div className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-white p-3.5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/70 dark:shadow-none">
+          <div className="flex flex-col justify-between rounded-xl border border-zinc-200/90 bg-white px-3.5 py-3 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/70 dark:shadow-none">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
                 Total Sessions
@@ -321,8 +385,8 @@ export function StorageOverviewCards({
                 </span>
               )}
             </div>
-            <div className="mt-2 flex items-baseline justify-between gap-2">
-              <div className="text-2xl font-semibold leading-none tracking-tight tabular-nums text-zinc-900 dark:text-zinc-50">
+            <div className="mt-1.5 flex items-baseline justify-between gap-2">
+              <div className="text-xl font-semibold leading-none tracking-tight tabular-nums text-zinc-900 dark:text-zinc-50">
                 {combinedSessions.toLocaleString()}
               </div>
               <span className="font-mono text-xs tabular-nums text-zinc-500 dark:text-zinc-400">
@@ -337,25 +401,25 @@ export function StorageOverviewCards({
             </div>
           </div>
 
-          {/* 2. Largest Footprint Agent */}
+          {/* 2. Largest Footprint Agent (Interactive) */}
           <button
             type="button"
             onClick={() => onSelectAgent(largestAgentId)}
-            className={`group flex flex-col justify-between rounded-xl border border-zinc-200 bg-white p-3.5 text-left shadow-xs transition duration-150 hover:-translate-y-0.5 hover:shadow-sm dark:border-zinc-800 dark:bg-zinc-900/70 dark:shadow-none dark:hover:bg-zinc-900 ${largestMeta.borderHoverClass}`}
+            className={`group flex flex-col justify-between rounded-xl border border-zinc-200 bg-white px-3.5 py-3 text-left shadow-xs transition duration-150 hover:-translate-y-0.5 hover:shadow-sm dark:border-zinc-800 dark:bg-zinc-900/70 dark:shadow-none dark:hover:bg-zinc-900 ${largestMeta.borderHoverClass}`}
           >
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
                 Largest Footprint
               </span>
-              <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-zinc-500 transition group-hover:text-zinc-900 dark:text-zinc-400 dark:group-hover:text-zinc-100">
+              <span className="inline-flex items-center gap-0.5 rounded bg-zinc-100 px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-600 transition group-hover:bg-zinc-200/80 group-hover:text-zinc-900 dark:bg-zinc-800 dark:text-zinc-300 dark:group-hover:bg-zinc-700 dark:group-hover:text-zinc-100">
                 Inspect
                 <ArrowUpRight className="h-3 w-3" />
               </span>
             </div>
-            <div className="mt-2 flex items-center justify-between gap-2">
+            <div className="mt-1.5 flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-50">
                 <span
-                  className={`flex h-6 w-6 items-center justify-center rounded-md ${largestMeta.iconBadgeClass}`}
+                  className={`flex h-5.5 w-5.5 items-center justify-center rounded-md ${largestMeta.iconBadgeClass}`}
                 >
                   <LargestIcon className="h-3.5 w-3.5" />
                 </span>
@@ -368,11 +432,11 @@ export function StorageOverviewCards({
           </button>
 
           {/* 3. Reclaimable Space */}
-          <div className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-white p-3.5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/70 dark:shadow-none">
+          <div className="flex flex-col justify-between rounded-xl border border-zinc-200/90 bg-white px-3.5 py-3 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/70 dark:shadow-none">
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-600 dark:text-zinc-400">
                 <Sparkles className="h-3.5 w-3.5 text-amber-500" />
-                Reclaimable Cache &amp; Bloat
+                Safe to Reclaim
               </span>
               <button
                 type="button"
@@ -383,18 +447,18 @@ export function StorageOverviewCards({
                 Maintain
               </button>
             </div>
-            <div className="mt-2 flex items-baseline justify-between gap-2">
-              <div className="text-2xl font-semibold leading-none tracking-tight tabular-nums text-amber-700 dark:text-amber-300">
+            <div className="mt-1.5 flex items-baseline justify-between gap-2">
+              <div className="text-xl font-semibold leading-none tracking-tight tabular-nums text-amber-700 dark:text-amber-300">
                 {formatBytes(combinedReclaim)}
               </div>
               <span className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-                bloat · freelist · logs
+                bloat · DB slack · logs
               </span>
             </div>
           </div>
 
           {/* 4. Migrated Duplicates & Safety Backups */}
-          <div className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-white p-3.5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/70 dark:shadow-none">
+          <div className="flex flex-col justify-between rounded-xl border border-zinc-200/90 bg-white px-3.5 py-3 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/70 dark:shadow-none">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
                 Duplicates &amp; Backups
@@ -410,20 +474,110 @@ export function StorageOverviewCards({
                 </button>
               )}
             </div>
-            <div className="mt-2 flex items-baseline justify-between gap-2">
-              <div className="text-2xl font-semibold leading-none tracking-tight tabular-nums text-zinc-900 dark:text-zinc-50">
+            <div className="mt-1.5 flex items-baseline justify-between gap-2">
+              <div className="text-xl font-semibold leading-none tracking-tight tabular-nums text-zinc-900 dark:text-zinc-50">
                 {totalBackupsCount}
                 <span className="ml-1.5 text-xs font-normal text-zinc-500 dark:text-zinc-400">
                   backup{totalBackupsCount === 1 ? "" : "s"}
                 </span>
               </div>
-              <span className="font-mono text-xs tabular-nums text-zinc-500 dark:text-zinc-400">
+              <button
+                type="button"
+                onClick={() => onOpenMaintenance(largestAgentId)}
+                className="font-mono text-xs tabular-nums text-zinc-500 underline decoration-zinc-300 underline-offset-2 transition hover:text-zinc-800 dark:text-zinc-400 dark:decoration-zinc-700 dark:hover:text-zinc-200"
+              >
                 {totalBackupsBytes > 0
-                  ? formatBytes(totalBackupsBytes)
+                  ? `${formatBytes(totalBackupsBytes)} · Manage`
                   : "Auto-protected"}
-              </span>
+              </button>
             </div>
           </div>
+        </div>
+        )}
+      </div>
+    );
+  }
+
+  // Diagnostic Empty State when a specific agent is not detected on disk (NN/g #9 & #10)
+  const activeAgentInfo = agents[activeAgent];
+  if (activeAgentInfo && !activeAgentInfo.available) {
+    const meta = AGENT_META[activeAgent];
+    const Icon = meta.icon;
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-dashed border-zinc-300 bg-white px-5 py-4 shadow-xs dark:border-zinc-700 dark:bg-zinc-900/60 dark:shadow-none">
+        <div className="flex items-start gap-3">
+          <span
+            className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${meta.iconBadgeClass}`}
+          >
+            <Icon className="h-4.5 w-4.5" />
+          </span>
+          <div>
+            <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              {meta.label} storage not detected on disk
+            </div>
+            <p className="mt-0.5 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+              Looked in{" "}
+              <code className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                {activeAgentInfo.dataDir || meta.pathHint}
+              </code>{" "}
+              (override via{" "}
+              <code className="font-mono text-[11px]">{meta.envVarHint}</code> or{" "}
+              <code className="font-mono text-[11px]">{meta.cliFlagHint}</code>).
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenPaths}
+          className="inline-flex h-8.5 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 text-xs font-semibold text-zinc-700 shadow-2xs transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+        >
+          <FolderOpen className="h-3.5 w-3.5" />
+          Configure Path
+        </button>
+      </div>
+    );
+  }
+
+  // Compact single-bar summary for single-agent views when collapsed (e.g. while Peek is open)
+  if (collapsed) {
+    const meta = AGENT_META[activeAgent];
+    const Icon = meta.icon;
+    const info = agents[activeAgent];
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-white px-4 py-2.5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/70 dark:shadow-none">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span
+            className={`flex h-6 w-6 items-center justify-center rounded-md ${meta.iconBadgeClass}`}
+          >
+            <Icon className="h-3.5 w-3.5" />
+          </span>
+          <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+            {meta.label}
+          </span>
+          <span className="font-mono text-xs tabular-nums text-zinc-500 dark:text-zinc-400">
+            {info.sessionCount.toLocaleString()} sessions ·{" "}
+            {formatBytes(info.totalBytes)}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => onOpenMaintenance(activeAgent)}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200 bg-zinc-50 px-2 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+          >
+            <Wrench className="h-3 w-3" />
+            Maintain
+          </button>
+          {onToggleCollapsed && (
+            <button
+              type="button"
+              onClick={onToggleCollapsed}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-xs font-medium text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+            >
+              <ChevronDown className="h-3 w-3" />
+              Expand cards
+            </button>
+          )}
         </div>
       </div>
     );
@@ -626,6 +780,192 @@ export function StorageOverviewCards({
               {agyReclaim > 0 && (
                 <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-teal-700 dark:text-teal-300">
                   ~{formatBytes(agyReclaim)} freeable
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // View 1c: Pi Coding Agent Overview
+  // ---------------------------------------------------------------------------
+  if (activeAgent === "pi") {
+    const sessPct =
+      piDisk > 0 ? Math.round((piOverview.sessionsDirBytes / piDisk) * 100) : 0;
+    const logPct = Math.max(0, 100 - sessPct);
+
+    return (
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+        {/* Tree Sessions */}
+        <div className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/70 dark:shadow-none">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-2 text-[13px] font-semibold text-zinc-800 dark:text-zinc-100">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-pink-100 text-pink-700 dark:bg-pink-500/15 dark:text-pink-300">
+                <PiLogo className="h-3.5 w-3.5" />
+              </span>
+              Tree Sessions
+            </span>
+            {piOverview.activeSessionIds.length > 0 ? (
+              <span className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                {piOverview.activeSessionIds.length} live
+              </span>
+            ) : (
+              <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] text-zinc-500 dark:bg-zinc-800/80 dark:text-zinc-400">
+                sessions/
+              </span>
+            )}
+          </div>
+
+          <div className="mt-3 flex items-baseline justify-between gap-2">
+            <div className="text-[26px] font-semibold leading-none tracking-tight tabular-nums text-zinc-900 dark:text-zinc-50">
+              {piOverview.sessionCount.toLocaleString()}
+              <span className="ml-1.5 text-xs font-normal text-zinc-500 dark:text-zinc-400">
+                sessions
+              </span>
+            </div>
+            <div className="font-mono text-[13px] font-medium tabular-nums text-zinc-700 dark:text-zinc-300">
+              {formatBytes(piOverview.sessionsDirBytes)}
+            </div>
+          </div>
+
+          <div className="mt-2.5 truncate text-xs tabular-nums text-zinc-500 dark:text-zinc-400">
+            {piOverview.projectDirCount.toLocaleString()} project dirs ·{" "}
+            {piOverview.forkedSessionCount.toLocaleString()} forked
+          </div>
+        </div>
+
+        {/* Branches & Compactions */}
+        <div className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/70 dark:shadow-none">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-2 text-[13px] font-semibold text-zinc-800 dark:text-zinc-100">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-fuchsia-100 text-fuchsia-700 dark:bg-fuchsia-500/15 dark:text-fuchsia-300">
+                <GitBranch className="h-3.5 w-3.5" strokeWidth={2} />
+              </span>
+              Trees &amp; Compactions
+            </span>
+            <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] text-zinc-500 dark:bg-zinc-800/80 dark:text-zinc-400">
+              v1–v3 JSONL
+            </span>
+          </div>
+
+          <div className="mt-3 flex items-baseline justify-between gap-2">
+            <div className="text-[26px] font-semibold leading-none tracking-tight tabular-nums text-zinc-900 dark:text-zinc-50">
+              {piOverview.branchedSessionCount.toLocaleString()}
+              <span className="ml-1.5 text-xs font-normal text-zinc-500 dark:text-zinc-400">
+                branched
+              </span>
+            </div>
+            <div className="font-mono text-xs font-medium tabular-nums text-zinc-600 dark:text-zinc-300">
+              {piOverview.compactedSessionCount.toLocaleString()} compacted
+            </div>
+          </div>
+
+          <div className="mt-2.5 truncate text-xs text-zinc-500 dark:text-zinc-400">
+            In-place <code className="font-mono">/tree</code> branches &amp;{" "}
+            <code className="font-mono">/compact</code> checkpoints
+          </div>
+        </div>
+
+        {/* Workspace Hygiene & Protected Packages */}
+        <button
+          type="button"
+          onClick={() => onOpenMaintenance("pi")}
+          className="group flex flex-col justify-between rounded-xl border border-zinc-200 bg-white p-4 text-left shadow-xs transition duration-150 hover:-translate-y-0.5 hover:border-pink-300 hover:shadow-sm active:scale-[0.99] dark:border-zinc-800 dark:bg-zinc-900/70 dark:shadow-none dark:hover:border-pink-500/40 dark:hover:bg-zinc-900"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-2 text-[13px] font-semibold text-zinc-800 dark:text-zinc-100">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                <History className="h-3.5 w-3.5" strokeWidth={2} />
+              </span>
+              Dirs &amp; Debug Log
+            </span>
+            <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] text-zinc-500 dark:bg-zinc-800/80 dark:text-zinc-400">
+              ~/.pi/agent
+            </span>
+          </div>
+
+          <div className="mt-3 flex items-baseline justify-between gap-2">
+            <div className="text-[26px] font-semibold leading-none tracking-tight tabular-nums text-zinc-900 dark:text-zinc-50">
+              {piOverview.emptyProjectDirCount.toLocaleString()}
+              <span className="ml-1.5 text-xs font-normal text-zinc-500 dark:text-zinc-400">
+                empty dirs
+              </span>
+            </div>
+            <span className="font-mono text-xs tabular-nums text-zinc-500 dark:text-zinc-400">
+              Log {formatBytes(piOverview.debugLogBytes)}
+            </span>
+          </div>
+
+          <div className="mt-2.5 flex items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+            <span className="inline-flex items-center gap-1 truncate text-emerald-700 dark:text-emerald-400">
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+              auth, bin/ &amp; git/ ({formatBytes(piOverview.packagesAndBinBytes)}) protected
+            </span>
+          </div>
+        </button>
+
+        {/* Pi Disk & Maintenance */}
+        <div className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/70 dark:shadow-none">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-2 text-[13px] font-semibold text-zinc-800 dark:text-zinc-100">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                <HardDrive className="h-3.5 w-3.5" strokeWidth={2} />
+              </span>
+              Pi Maintenance
+            </span>
+            <button
+              type="button"
+              onClick={() => onOpenMaintenance("pi")}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-zinc-50 px-2.5 py-1 text-xs font-medium text-zinc-700 transition hover:border-zinc-400 hover:bg-zinc-100 active:scale-[0.97] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:border-zinc-600 dark:hover:bg-zinc-700"
+            >
+              <Wrench className="h-3 w-3" />
+              Maintain
+            </button>
+          </div>
+
+          <div className="mt-3 flex items-baseline justify-between gap-2">
+            <div className="text-[26px] font-semibold leading-none tracking-tight tabular-nums text-zinc-900 dark:text-zinc-50">
+              {formatBytes(piDisk)}
+            </div>
+            <span className="font-mono text-xs tabular-nums text-zinc-500 dark:text-zinc-400">
+              {piOverview.backups.length} backup
+              {piOverview.backups.length === 1 ? "" : "s"}
+            </span>
+          </div>
+
+          <div className="mt-2.5 space-y-1.5">
+            {piDisk > 0 && (
+              <div
+                className="flex h-1.5 w-full overflow-hidden rounded-full bg-zinc-200/80 dark:bg-zinc-800"
+                title={`Sessions: ${sessPct}% · Debug log: ${logPct}%`}
+              >
+                {sessPct > 0 && (
+                  <div
+                    style={{ width: `${sessPct}%` }}
+                    className="bg-pink-500/85 dark:bg-pink-400/80"
+                  />
+                )}
+                {logPct > 0 && (
+                  <div
+                    style={{ width: `${logPct}%` }}
+                    className="bg-amber-500/85 dark:bg-amber-400/80"
+                  />
+                )}
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+              <span className="truncate tabular-nums">
+                {piBackupsBytes > 0
+                  ? `Backups ${formatBytes(piBackupsBytes)}`
+                  : "Append-only JSONL trees"}
+              </span>
+              {piReclaim > 0 && (
+                <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-pink-700 dark:text-pink-300">
+                  ~{formatBytes(piReclaim)} freeable
                 </span>
               )}
             </div>

@@ -1,10 +1,13 @@
-import { useEffect, useState, type KeyboardEvent } from "react";
+import { useEffect, useState, type KeyboardEvent, type RefObject } from "react";
 import {
   ArrowLeftRight,
   Calendar,
+  CheckSquare,
   ChevronDown,
   Clock,
   Copy,
+  Flame,
+  HardDrive,
   RotateCcw,
   Search,
   X,
@@ -23,6 +26,7 @@ import {
   sourceLabel,
   toDateInputValue,
 } from "../utils/format.js";
+import { HelpTip } from "./UiPrimitives.js";
 
 interface Props {
   activeAgent: "all" | AgentId;
@@ -32,6 +36,10 @@ interface Props {
   migratedLegacyCount: number;
   codexGuardianCount: number;
   hasCodexJsonl: boolean;
+  selectedCount: number;
+  onlySelected: boolean;
+  searchInputRef?: RefObject<HTMLInputElement | null>;
+  onToggleOnlySelected: () => void;
   onChange: (next: FilterParams) => void;
   onReset: () => void;
 }
@@ -54,6 +62,10 @@ export function FilterBar({
   migratedLegacyCount,
   codexGuardianCount,
   hasCodexJsonl,
+  selectedCount,
+  onlySelected,
+  searchInputRef,
+  onToggleOnlySelected,
   onChange,
   onReset,
 }: Props) {
@@ -180,14 +192,89 @@ export function FilterBar({
     Boolean(filter.archivedFilter && filter.archivedFilter !== "all"),
     Boolean(filter.onlyLegacyDuplicates),
     Boolean(filter.minBytes),
+    onlySelected,
   ].filter(Boolean).length;
+
+  const activeChips: Array<{ id: string; label: string; onRemove: () => void }> =
+    [];
+  if (onlySelected) {
+    activeChips.push({
+      id: "only-selected",
+      label: `Selected only (${selectedCount.toLocaleString()})`,
+      onRemove: onToggleOnlySelected,
+    });
+  }
+  if (mode !== "all") {
+    activeChips.push({
+      id: "date",
+      label: describeDateFilter(filter),
+      onRemove: () => update({ dateMode: "all", invertDateRange: false }),
+    });
+  }
+  if (filter.project) {
+    const match = projects.find((p) => p.key === filter.project);
+    activeChips.push({
+      id: "project",
+      label: `Project: ${match?.label ?? filter.project}`,
+      onRemove: () => update({ project: null }),
+    });
+  }
+  for (const src of selectedSources) {
+    activeChips.push({
+      id: `src-${src}`,
+      label: `Format: ${sourceLabel(src)}`,
+      onRemove: () =>
+        update({ sources: selectedSources.filter((s) => s !== src) }),
+    });
+  }
+  if (filter.roleFilter && filter.roleFilter !== "all") {
+    activeChips.push({
+      id: "role",
+      label: `Role: ${filter.roleFilter}`,
+      onRemove: () => update({ roleFilter: "all" }),
+    });
+  }
+  if (filter.archivedFilter && filter.archivedFilter !== "all") {
+    activeChips.push({
+      id: "archived",
+      label: `Status: ${filter.archivedFilter}`,
+      onRemove: () => update({ archivedFilter: "all" }),
+    });
+  }
+  if (filter.minBytes) {
+    activeChips.push({
+      id: "size",
+      label: `Size >= ${formatBytes(filter.minBytes)}`,
+      onRemove: () => update({ minBytes: null }),
+    });
+  }
+  if (filter.onlyLegacyDuplicates) {
+    activeChips.push({
+      id: "dupes",
+      label: "Migrated duplicates",
+      onRemove: () => update({ onlyLegacyDuplicates: false }),
+    });
+  }
+  if (filter.search?.trim()) {
+    activeChips.push({
+      id: "search",
+      label: `Search: "${filter.search.trim()}"`,
+      onRemove: () => update({ search: "" }),
+    });
+  }
+
+  const isStalePreset =
+    mode === "older_than_days" &&
+    (filter.days ?? 30) === 30 &&
+    !filter.invertDateRange;
+  const isHeavyPreset = filter.minBytes === 10 * 1024 * 1024;
 
   const selectClass =
     "h-8.5 appearance-none rounded-lg border border-zinc-300 bg-white pl-2.5 pr-7 text-[13px] text-zinc-800 shadow-2xs transition focus:border-amber-500/70 focus:ring-2 focus:ring-amber-500/15 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200 dark:shadow-none dark:focus:border-amber-400/60";
   const optionClass = "bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100";
 
   return (
-    <div className="space-y-3 rounded-xl border border-zinc-200 bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/60 dark:shadow-none">
+    <div className="space-y-2.5 rounded-xl border border-zinc-200 bg-white p-3.5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/60 dark:shadow-none">
       {/* Row 1: Date & Range Filtering */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
@@ -245,36 +332,99 @@ export function FilterBar({
 
         {/* Invert range toggle */}
         {mode !== "all" && (
+          <div className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() =>
+                update({ invertDateRange: !filter.invertDateRange })
+              }
+              title="Match sessions OUTSIDE the selected time window (keep matching range, select everything else)"
+              className={`inline-flex h-8.5 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium transition active:scale-[0.98] ${
+                filter.invertDateRange
+                  ? "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-500/50 dark:bg-rose-500/15 dark:text-rose-200"
+                  : "border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-zinc-300 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200"
+              }`}
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5" />
+              {filter.invertDateRange ? "Outside range" : "Inside range"}
+            </button>
+            <HelpTip
+              label="About invert range"
+              text="Switch to 'Outside range' to keep sessions inside your chosen date window and target everything older or newer for cleanup."
+            />
+          </div>
+        )}
+
+        {/* Smart 1-Click Cleanup Presets (NN/g #6 Recognition Rather Than Recall) */}
+        <div className="ml-auto flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={() => update({ invertDateRange: !filter.invertDateRange })}
-            title="Match sessions OUTSIDE the selected time window (keep matching range, select everything else)"
-            className={`inline-flex h-8.5 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium transition active:scale-[0.98] ${
-              filter.invertDateRange
-                ? "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-500/50 dark:bg-rose-500/15 dark:text-rose-200"
+            onClick={() =>
+              isStalePreset
+                ? update({ dateMode: "all", invertDateRange: false })
+                : (() => {
+                    setDaysInput("30");
+                    update({
+                      dateMode: "older_than_days",
+                      days: 30,
+                      invertDateRange: false,
+                    });
+                  })()
+            }
+            className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium transition active:scale-[0.98] ${
+              isStalePreset
+                ? "border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-500/50 dark:bg-amber-500/15 dark:text-amber-200"
                 : "border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-zinc-300 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200"
             }`}
           >
-            <ArrowLeftRight className="h-3.5 w-3.5" />
-            {filter.invertDateRange ? "Outside range" : "Inside range"}
+            <Flame className="h-3 w-3 text-amber-500" />
+            Stale &gt; 30d
           </button>
-        )}
 
-        <div className="ml-auto flex items-center gap-2">
-          <span className="hidden rounded-md bg-zinc-100 px-2.5 py-1 font-mono text-xs tabular-nums text-zinc-600 dark:bg-zinc-950 dark:text-zinc-400 md:inline">
-            {describeDateFilter(filter)}
-          </span>
+          <button
+            type="button"
+            onClick={() =>
+              isHeavyPreset
+                ? update({ minBytes: null })
+                : update({
+                    minBytes: 10 * 1024 * 1024,
+                    sortBy: "totalBytes",
+                    sortDir: "desc",
+                  })
+            }
+            className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium transition active:scale-[0.98] ${
+              isHeavyPreset
+                ? "border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-500/50 dark:bg-amber-500/15 dark:text-amber-200"
+                : "border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-zinc-300 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200"
+            }`}
+          >
+            <HardDrive className="h-3 w-3 text-sky-500" />
+            Heavy &ge; 10 MB
+          </button>
+
+          {selectedCount > 0 && (
+            <button
+              type="button"
+              onClick={onToggleOnlySelected}
+              className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium tabular-nums transition active:scale-[0.98] ${
+                onlySelected
+                  ? "border-rose-400 bg-rose-50 text-rose-800 dark:border-rose-500/60 dark:bg-rose-500/15 dark:text-rose-200"
+                  : "border-rose-200 bg-rose-50/60 text-rose-700 hover:bg-rose-100/70 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
+              }`}
+            >
+              <CheckSquare className="h-3 w-3" />
+              Selected ({selectedCount.toLocaleString()})
+            </button>
+          )}
+
           {activeFilterCount > 0 && (
             <button
               type="button"
               onClick={onReset}
-              className="inline-flex h-8.5 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 text-[13px] font-medium text-zinc-700 shadow-2xs transition hover:bg-zinc-100 active:scale-[0.98] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:shadow-none dark:hover:bg-zinc-700"
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-300 bg-white px-2 text-xs font-medium text-zinc-700 shadow-2xs transition hover:bg-zinc-100 active:scale-[0.98] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:shadow-none dark:hover:bg-zinc-700"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
+              <RotateCcw className="h-3 w-3" />
               Reset
-              <span className="rounded bg-zinc-200/90 px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200">
-                {activeFilterCount}
-              </span>
             </button>
           )}
         </div>
@@ -410,13 +560,14 @@ export function FilterBar({
         <div className="relative min-w-[230px] flex-1">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400 dark:text-zinc-500" />
           <input
+            ref={searchInputRef}
             type="text"
             placeholder="Search title, ID, directory, branch, model…"
             value={filter.search ?? ""}
             onChange={(e) => update({ search: e.target.value })}
             className="h-8.5 w-full rounded-lg border border-zinc-300 bg-white pl-8 pr-8 text-[13px] text-zinc-900 shadow-2xs placeholder:text-zinc-400 transition focus:border-amber-500/70 focus:ring-2 focus:ring-amber-500/15 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100 dark:shadow-none dark:placeholder:text-zinc-500 dark:focus:border-amber-400/60"
           />
-          {filter.search && (
+          {filter.search ? (
             <button
               type="button"
               onClick={() => update({ search: "" })}
@@ -425,6 +576,10 @@ export function FilterBar({
             >
               <X className="h-3.5 w-3.5" />
             </button>
+          ) : (
+            <kbd className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-500 sm:inline">
+              /
+            </kbd>
           )}
         </div>
 
@@ -457,6 +612,7 @@ export function FilterBar({
                   ["DeepSeek Harness", ["dsh-jsonl"]],
                   ["Cursor / Grok", CURSOR_SOURCES],
                   ["Antigravity", ["antigravity-db"]],
+                  ["Pi", ["pi-jsonl"]],
                 ] as Array<[string, StorageSource[]]>
               ).map(([groupLabel, list]) => {
                 const activeList = sourcesStats
@@ -554,8 +710,8 @@ export function FilterBar({
           <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
         </div>
 
-        {/* Role & Archive filters (OpenCode & Codex semantics) */}
-        {activeAgent !== "claude-code" && (
+        {/* Role & Archive filters (OpenCode, Codex, DeepSeek, Cursor & Antigravity) */}
+        {activeAgent !== "claude-code" && activeAgent !== "pi" && (
           <>
             <div className="relative inline-flex items-center">
               <select
@@ -680,6 +836,27 @@ export function FilterBar({
           </button>
         )}
       </div>
+
+      {/* Removable Active Filter Chips (NN/g #3 Control + #6 Recognition) */}
+      {activeChips.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-zinc-100 pt-2 dark:border-zinc-800/80">
+          <span className="text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+            Active:
+          </span>
+          {activeChips.map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              onClick={chip.onRemove}
+              title={`Remove filter: ${chip.label}`}
+              className="inline-flex items-center gap-1 rounded-md border border-amber-300/80 bg-amber-50/90 px-2 py-0.5 text-[11.5px] font-medium text-amber-900 transition hover:border-amber-400 hover:bg-amber-100 dark:border-amber-500/35 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25"
+            >
+              <span>{chip.label}</span>
+              <X className="h-3 w-3 opacity-70" />
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

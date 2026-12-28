@@ -1,6 +1,6 @@
 # Supported Storage Formats & Safety Boundaries
 
-TrajPrune inspects and cleans local session storage across six coding agents while preserving long-term memory, credentials, skills, worktrees, and active sessions.
+TrajPrune inspects and cleans local session storage across seven coding agents while preserving long-term memory, credentials, skills, worktrees, and active sessions.
 
 ## OpenCode (1.x & 2.x)
 
@@ -71,6 +71,17 @@ TrajPrune inspects and cleans local session storage across six coding agents whi
 - **Live-session protection:** automatically blocks modifying conversations marked `CASCADE_RUN_STATUS_RUNNING`, `not_fully_idle = 1`, matching `ANTIGRAVITY_CONVERSATION_ID`, or holding a hot SQLite WAL while `agy` is running.
 - **Maintenance:** prune idle `.system_generated/steps/` & `tasks/` caches (preserving `transcript.jsonl`, `scratch/`, and artifacts), `VACUUM` `conversation_summaries.db`, purge orphaned `brain/`/`annotations/`/`presence/` entries, and clear `log/`, `cache/`, `crashes/`, and `brain/tempmediaStorage/`.
 - **Protected:** `builtin/`, `bin/`, `lib/`, `mcp/`, `plugin_bin/`, `plugin_cli_shims/`, `plugin_data/`, `secplugins/`, `daemon/`, `installation_id`, `antigravity_state.pbtxt`, `persistent_terminals/`, and `sidecar_data/`.
+
+## Pi (`pi` / `@earendil-works/pi-coding-agent`)
+
+- **Default directory:** `$PI_CODING_AGENT_DIR` or `~/.pi/agent` (override with `--pi-dir`; passing `~/.pi` automatically resolves to `~/.pi/agent`)
+- **Session storage:**
+  - Default tree-structured JSONL sessions in `sessions/--<encoded-cwd>--/<timestamp>_<session-id>.jsonl` (`v1` linear, `v2`/`v3` `id`/`parentId` trees), plus custom `sessionDir` configured via `settings.json` or `$PI_CODING_AGENT_SESSION_DIR`
+  - Parses `session_info` display names, active-branch traversal (skipping abandoned `/tree` branches in peek while reporting branch & compaction metrics), `/fork` / `/clone` lineage (`parentSession`), `compaction`, `branch_summary`, `bashExecution`, `label` bookmarks, `edit` tool diffs, and token/cost totals across assistant messages, `toolResult.usage`, and `usage` entries
+  - Automatically removes now-empty `--<encoded-cwd>--` folders after deleting sessions; never cascades deletion onto independent forked sessions
+- **Live-session protection:** detects running `pi` CLI / RPC processes, active `PI_SESSION_ID` / `PI_SESSION_FILE` markers, and recently modified session files while `pi` is active.
+- **Maintenance:** clean empty `sessions/--<cwd>--/` folders (`pi_purge_empty_dirs`) and clear `pi-debug.log` (`pi_purge_debug_log`).
+- **Protected:** `auth.json`, `settings.json`, `keybindings.json`, `mcp.json`, `models.json`, `models-store.json`, `AGENTS.md`, `SYSTEM.md`, `extensions/`, `skills/`, `prompts/`, `themes/`, `bin/` (managed `fd`/`rg`), `git/`, and `npm/` packages are never modified.
 
 ## Backups & Security
 

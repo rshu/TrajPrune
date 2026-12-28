@@ -71,6 +71,12 @@ export function AgentSidebar({
         scan.antigravityOverview.runningProcesses.length > 0
       );
     }
+    if (id === "pi") {
+      return (
+        scan.piOverview.activeSessionIds.length > 0 ||
+        scan.piOverview.runningProcesses.length > 0
+      );
+    }
     return (scan.agents[id]?.runningCount ?? 0) > 0;
   };
 
@@ -199,7 +205,11 @@ export function AgentSidebar({
           collapsed ? "w-[68px]" : "w-[244px]"
         } transition-[width] duration-200`}
       >
-        <div className="sticky top-[4.5rem] flex max-h-[calc(100vh-5.5rem)] flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-xs dark:border-zinc-800 dark:bg-zinc-900/70 dark:shadow-none">
+        <div
+          className={`sticky top-[4.5rem] flex max-h-[calc(100vh-5.5rem)] flex-col rounded-xl border border-zinc-200 bg-white shadow-xs dark:border-zinc-800 dark:bg-zinc-900/70 dark:shadow-none ${
+            collapsed ? "overflow-visible" : "overflow-hidden"
+          }`}
+        >
           {/* Top Views + Collapse Toggle */}
           <div className="border-b border-zinc-200/80 p-2 dark:border-zinc-800/80">
             <div
@@ -299,7 +309,11 @@ export function AgentSidebar({
           </div>
 
           {/* Scrollable Agents List */}
-          <div className="flex-1 overflow-y-auto p-2">
+          <div
+            className={`flex-1 p-2 ${
+              collapsed ? "overflow-visible" : "overflow-y-auto"
+            }`}
+          >
             {!collapsed && (
               <div className="mb-1.5 flex items-center justify-between px-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
                 <span>Agents</span>
@@ -319,7 +333,7 @@ export function AgentSidebar({
                   totalBytes
                 )}`}
                 onClick={() => onSelectAgent("all")}
-                className={`flex w-full items-center rounded-lg px-2 py-2 text-left transition ${
+                className={`group relative flex w-full items-center rounded-lg px-2 py-2 text-left transition ${
                   collapsed ? "justify-center" : "gap-2.5"
                 } ${
                   activeAgent === "all"
@@ -330,6 +344,14 @@ export function AgentSidebar({
                 <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-zinc-200/80 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">
                   <LayoutGrid className="h-3.5 w-3.5" />
                 </span>
+                {collapsed && (
+                  <span className="pointer-events-none absolute left-full top-1/2 z-40 ml-2 -translate-y-1/2 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-800 opacity-0 shadow-md transition-opacity duration-100 group-hover:opacity-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100">
+                    All Agents{" "}
+                    <span className="ml-1 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                      {scan.sessions.length.toLocaleString()} · {formatBytes(totalBytes)}
+                    </span>
+                  </span>
+                )}
                 {!collapsed && (
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-1">
@@ -372,7 +394,7 @@ export function AgentSidebar({
                       info.totalBytes
                     )}`}
                     onClick={() => onSelectAgent(id)}
-                    className={`group flex w-full items-center rounded-lg px-2 py-2 text-left transition ${
+                    className={`group relative flex w-full items-center rounded-lg px-2 py-2 text-left transition ${
                       collapsed ? "justify-center" : "gap-2.5"
                     } ${
                       active
@@ -391,6 +413,14 @@ export function AgentSidebar({
                         />
                       )}
                     </span>
+                    {collapsed && (
+                      <span className="pointer-events-none absolute left-full top-1/2 z-40 ml-2 -translate-y-1/2 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-800 opacity-0 shadow-md transition-opacity duration-100 group-hover:opacity-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100">
+                        {meta.label}{" "}
+                        <span className="ml-1 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                          {info.sessionCount.toLocaleString()} · {formatBytes(info.totalBytes)}
+                        </span>
+                      </span>
+                    )}
                     {!collapsed && (
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-1">

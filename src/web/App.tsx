@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
   FolderOpen,
+  HelpCircle,
   Layers,
   Loader2,
   Moon,
@@ -47,6 +48,7 @@ import {
   postDeleteBackups,
   postDeleteSessions,
   postMaintenance,
+  postRestoreBackup,
   type DirParams,
 } from "./api.js";
 import {
@@ -65,8 +67,9 @@ import {
   StoragePathsModal,
   type AllDirsState,
 } from "./components/StoragePathsModal.js";
+import { ShortcutsModal } from "./components/UiPrimitives.js";
 import { AGENT_ORDER } from "./utils/agents.js";
-import { formatBytes } from "./utils/format.js";
+import { formatBytes, formatRelativeTime } from "./utils/format.js";
 
 const INITIAL_FILTER: FilterParams = {
   sources: [],
@@ -95,12 +98,25 @@ const EMPTY_DIRS: AllDirsState = {
   cursorAppDir: "",
   grokDir: "",
   antigravityDir: "",
+  piDir: "",
 };
 
+interface NoticeAction {
+  label: string;
+  onClick: () => void;
+  tone?: "default" | "primary";
+}
+
 interface Notice {
+  id: number;
   kind: "success" | "error";
   title: string;
   detail?: string;
+  action?: NoticeAction;
+}
+
+function backupBaseName(p: string): string {
+  return p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? p;
 }
 
 type Theme = "dark" | "light";
@@ -144,14 +160,19 @@ export function App() {
   const [scan, setScan] = useState<ScanResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [scanError, setScanError] = useState<string | null>(null);
+  const [lastScannedAt, setLastScannedAt] = useState<number | null>(null);
+  const [overviewCollapsed, setOverviewCollapsed] = useState(false);
 
   const [filter, setFilter] = useState<FilterParams>(INITIAL_FILTER);
+  const [onlySelected, setOnlySelected] = useState(false);
   const [selection, setSelection] = useState<SelectionState>(() =>
     createSelectionState()
   );
   const [shiftHeld, setShiftHeld] = useState(false);
 
   const selectedKeys = selection.selected;
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const noticeIdRef = useRef(0);
 
   const [peekKey, setPeekKey] = useState<string | null>(null);
   const [peekDetail, setPeekDetail] = useState<SessionDetail | null>(null);
@@ -170,7 +191,43 @@ export function App() {
   const [maintenanceBusy, setMaintenanceBusy] =
     useState<MaintenanceAction | null>(null);
   const [backupsBusy, setBackupsBusy] = useState(false);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [processChecking, setProcessChecking] = useState(false);
+  const [processJustChecked, setProcessJustChecked] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
+
+  const showNotice = useCallback((next: Omit<Notice, "id">) => {
+    noticeIdRef.current += 1;
+    setNotice({ ...next, id: noticeIdRef.current });
+  }, []);
+
+  useEffect(() => {
+    if (!notice || notice.kind !== "success") return;
+    const ms = notice.action ? 18000 : 8000;
+    const id = notice.id;
+    const timer = window.setTimeout(() => {
+      setNotice((cur) => (cur?.id === id ? null : cur));
+    }, ms);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  useEffect(() => {
+    if (onlySelected && selectedKeys.size === 0) {
+      setOnlySelected(false);
+    }
+  }, [onlySelected, selectedKeys.size]);
+
+  const prevPeekOpenRef = useRef(false);
+  useEffect(() => {
+    const isOpen = Boolean(peekKey);
+    if (isOpen && !prevPeekOpenRef.current) {
+      setOverviewCollapsed(true);
+    } else if (!isOpen && prevPeekOpenRef.current) {
+      setOverviewCollapsed(false);
+    }
+    prevPeekOpenRef.current = isOpen;
+  }, [peekKey]);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
@@ -198,6 +255,7 @@ export function App() {
     try {
       const result = await fetchScan(targetDirs);
       setScan(result);
+      setLastScannedAt(Date.now());
       setDirs({
         opencodeDir: result.overview.dataDir,
         claudeDir: result.claudeOverview.dataDir,
@@ -207,6 +265,7 @@ export function App() {
         cursorAppDir: result.cursorOverview.cursorAppDir,
         grokDir: result.cursorOverview.grokDir,
         antigravityDir: result.antigravityOverview.dataDir,
+        piDir: result.piOverview.dataDir,
       });
       const validKeys = new Set(result.sessions.map((s) => s.key));
       setSelection((prev) => pruneSelectionState(prev, validKeys));
@@ -232,6 +291,7 @@ export function App() {
           cursorAppDir: boot.cursorAppDir || boot.defaultCursorAppDir,
           grokDir: boot.grokDir || boot.defaultGrokDir,
           antigravityDir: boot.antigravityDir || boot.defaultAntigravityDir,
+          piDir: boot.piDir || boot.defaultPiDir,
         };
         setDefaultDirs({
           opencodeDir: boot.defaultOpencodeDir || boot.defaultDataDir,
@@ -242,6 +302,7 @@ export function App() {
           cursorAppDir: boot.defaultCursorAppDir,
           grokDir: boot.defaultGrokDir,
           antigravityDir: boot.defaultAntigravityDir,
+          piDir: boot.defaultPiDir,
         });
         setDirs(initDirs);
         if (boot.initialProject) {
@@ -302,14 +363,15 @@ export function App() {
             ? prev.onlyLegacyDuplicates
             : false,
         roleFilter:
-          next === "claude-code"
+          next === "claude-code" || next === "pi"
             ? "all"
             : next !== "codex" &&
               next !== "all" &&
               prev.roleFilter === "guardian"
             ? "all"
             : prev.roleFilter,
-        archivedFilter: next === "claude-code" ? "all" : prev.archivedFilter,
+        archivedFilter:
+          next === "claude-code" || next === "pi" ? "all" : prev.archivedFilter,
       };
     });
   };
@@ -341,8 +403,10 @@ export function App() {
 
   const filteredSessions = useMemo(() => {
     if (!scan) return [];
-    return filterSessions(scan.sessions, effectiveFilter);
-  }, [scan, effectiveFilter]);
+    const base = filterSessions(scan.sessions, effectiveFilter);
+    if (!onlySelected) return base;
+    return base.filter((s) => selectedKeys.has(s.key));
+  }, [scan, effectiveFilter, onlySelected, selectedKeys]);
 
   const projectsViewSummaries = useMemo(() => {
     if (!scan) return [];
@@ -372,14 +436,24 @@ export function App() {
           (filter.roleFilter && filter.roleFilter !== "all") ||
           (filter.archivedFilter && filter.archivedFilter !== "all") ||
           filter.onlyLegacyDuplicates ||
-          filter.minBytes
+          filter.minBytes ||
+          onlySelected
       ),
-    [filter]
+    [filter, onlySelected]
+  );
+
+  const hasAnyActiveFilter = Boolean(
+    hasActiveNonProjectFilters || filter.project
   );
 
   const orderedFilteredKeys = useMemo(
     () => filteredSessions.map((s) => s.key),
     [filteredSessions]
+  );
+
+  const visibleSelectedKeys = useMemo(
+    () => new Set(orderedFilteredKeys.filter((k) => selectedKeys.has(k))),
+    [orderedFilteredKeys, selectedKeys]
   );
 
   const tableFilterKey = useMemo(
@@ -399,8 +473,9 @@ export function App() {
         filter.archivedFilter,
         filter.onlyLegacyDuplicates,
         filter.minBytes,
+        onlySelected,
       ]),
-    [activeAgent, filter]
+    [activeAgent, filter, onlySelected]
   );
 
   useEffect(() => {
@@ -421,13 +496,14 @@ export function App() {
     };
   }, []);
 
+  const cycleAgentTabs = useMemo<AgentTab[]>(() => {
+    if (!scan) return ["all"];
+    const detected = AGENT_ORDER.filter((id) => scan.agents[id]?.available);
+    return ["all", ...(detected.length > 0 ? detected : AGENT_ORDER)];
+  }, [scan]);
+
   useEffect(() => {
-    if (
-      deleteOpen ||
-      maintenanceOpen ||
-      pathsModalOpen ||
-      viewMode !== "sessions"
-    ) {
+    if (deleteOpen || maintenanceOpen || pathsModalOpen) {
       return;
     }
 
@@ -439,10 +515,78 @@ export function App() {
           target.tagName === "TEXTAREA" ||
           target.tagName === "SELECT" ||
           target.isContentEditable);
-      if (isEditable) return;
+
+      if (isEditable) {
+        if (e.key === "Escape") {
+          target.blur();
+        }
+        return;
+      }
+
+      if (e.key === "?" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+
+      if (shortcutsOpen) return;
 
       const isInteractiveControl =
         target && (target.tagName === "BUTTON" || target.tagName === "A");
+
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
+      if (
+        e.key.toLowerCase() === "m" &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        e.preventDefault();
+        setMaintenanceAgent(activeAgent === "all" ? "opencode" : activeAgent);
+        setMaintenanceOpen(true);
+        return;
+      }
+
+      if (
+        e.key.toLowerCase() === "p" &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        e.preventDefault();
+        setViewMode((cur) => {
+          const next = cur === "sessions" ? "projects" : "sessions";
+          if (next === "projects") setPeekKey(null);
+          return next;
+        });
+        return;
+      }
+
+      if (
+        (e.key === "[" || e.key === "]") &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        cycleAgentTabs.length > 1
+      ) {
+        e.preventDefault();
+        const idx = Math.max(0, cycleAgentTabs.indexOf(activeAgent));
+        const delta = e.key === "]" ? 1 : -1;
+        const nextTab =
+          cycleAgentTabs[
+            (idx + delta + cycleAgentTabs.length) % cycleAgentTabs.length
+          ];
+        handleSelectAgent(nextTab);
+        return;
+      }
+
+      if (viewMode !== "sessions") return;
 
       if (e.key === "Escape") {
         if (peekKey) {
@@ -460,28 +604,44 @@ export function App() {
         return;
       }
 
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        (e.key === "Backspace" || e.key === "Delete")
+      ) {
+        if (selection.selected.size === 0) return;
+        e.preventDefault();
+        setDeleteTargetKeys(null);
+        setDeleteInitialMode("delete");
+        setDeleteOpen(true);
+        return;
+      }
+
+      const isVimNav =
+        (e.key === "j" || e.key === "k") &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp" || isVimNav) {
         if (orderedFilteredKeys.length === 0) return;
         e.preventDefault();
-        const dir = e.key === "ArrowDown" ? "down" : "up";
+        const dir =
+          e.key === "ArrowDown" || e.key === "j" ? "down" : "up";
+        const useShift = !isVimNav && e.shiftKey;
         const nextSel = moveSelectionCursor(
           selection,
           dir,
-          e.shiftKey,
+          useShift,
           orderedFilteredKeys,
           peekKey
         );
         setSelection(nextSel);
-        if (!e.shiftKey && peekKey && nextSel.focusKey) {
+        if (!useShift && peekKey && nextSel.focusKey) {
           setPeekKey(nextSel.focusKey);
         }
         return;
       }
 
-      if (
-        (e.key === " " && !isInteractiveControl) ||
-        (e.key.toLowerCase() === "x" && !e.metaKey && !e.ctrlKey && !e.altKey)
-      ) {
+      if (e.key === " " && !isInteractiveControl) {
         const activeKey =
           selection.focusKey ?? peekKey ?? orderedFilteredKeys[0] ?? null;
         if (!activeKey) return;
@@ -491,6 +651,29 @@ export function App() {
             ? selectRangeTo(prev, activeKey, orderedFilteredKeys, peekKey)
             : toggleSingleSelection(prev, activeKey)
         );
+        return;
+      }
+
+      if (
+        e.key.toLowerCase() === "x" &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        const activeKey =
+          selection.focusKey ?? peekKey ?? orderedFilteredKeys[0] ?? null;
+        if (!activeKey) return;
+        e.preventDefault();
+        const toggled = toggleSingleSelection(selection, activeKey);
+        const curIdx = orderedFilteredKeys.indexOf(activeKey);
+        const nextFocus =
+          curIdx >= 0 && curIdx + 1 < orderedFilteredKeys.length
+            ? orderedFilteredKeys[curIdx + 1]
+            : activeKey;
+        setSelection({ ...toggled, focusKey: nextFocus });
+        if (peekKey && nextFocus !== activeKey) {
+          setPeekKey(nextFocus);
+        }
         return;
       }
 
@@ -506,7 +689,10 @@ export function App() {
     deleteOpen,
     maintenanceOpen,
     pathsModalOpen,
+    shortcutsOpen,
     viewMode,
+    activeAgent,
+    cycleAgentTabs,
     peekKey,
     selection,
     orderedFilteredKeys,
@@ -574,6 +760,7 @@ export function App() {
   };
 
   const handleRecheckProcesses = async () => {
+    setProcessChecking(true);
     try {
       const res = await fetchRunningProcesses({
         claudeDir: dirs.claudeDir,
@@ -609,6 +796,10 @@ export function App() {
                 ...prev.antigravityOverview,
                 runningProcesses: res.antigravityProcesses,
               },
+              piOverview: {
+                ...prev.piOverview,
+                runningProcesses: res.piProcesses,
+              },
               agents: {
                 ...prev.agents,
                 opencode: {
@@ -635,6 +826,10 @@ export function App() {
                   ...prev.agents.antigravity,
                   runningCount: res.antigravityProcesses.length,
                 },
+                pi: {
+                  ...prev.agents.pi,
+                  runningCount: res.piProcesses.length,
+                },
               },
               sessions: prev.sessions.map((s) =>
                 s.agent === "claude-code"
@@ -644,8 +839,52 @@ export function App() {
             }
           : prev
       );
+      setProcessJustChecked(true);
+      window.setTimeout(() => setProcessJustChecked(false), 1800);
     } catch {
       // ignore
+    } finally {
+      setProcessChecking(false);
+    }
+  };
+
+  const handleRestoreBackup = async (
+    name: string,
+    agent: AgentId,
+    forceWhileRunning = false
+  ) => {
+    setRestoreBusy(true);
+    try {
+      const res = await postRestoreBackup(
+        { name, agent, forceWhileRunning },
+        dirs
+      );
+      showNotice({
+        kind: "success",
+        title: `Restored backup ${res.restoredName} (${res.filesRestored} file${
+          res.filesRestored === 1 ? "" : "s"
+        }${res.bytesRestored > 0 ? ` · ${formatBytes(res.bytesRestored)}` : ""})`,
+        detail:
+          res.warnings.length > 0
+            ? res.warnings.join(" · ")
+            : "Original backup snapshot was kept intact.",
+      });
+      await loadWorkspace(dirs);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showNotice({
+        kind: "error",
+        title: `Failed to restore ${name}`,
+        detail: msg,
+        action: /running|active|locked/i.test(msg)
+          ? {
+              label: "Re-check processes",
+              onClick: () => void handleRecheckProcesses(),
+            }
+          : undefined,
+      });
+    } finally {
+      setRestoreBusy(false);
     }
   };
 
@@ -659,13 +898,16 @@ export function App() {
     cleanHistoryJsonl: boolean;
     cleanVisualizations: boolean;
     forceWhileRunning: boolean;
+    keysOverride?: string[];
   }) => {
     setDeleteBusy(true);
     try {
+      const keysToDelete = opts.keysOverride ?? Array.from(activeDeleteKeys);
+      const { keysOverride: _ignored, ...deleteOpts } = opts;
       const res = await postDeleteSessions(
         {
-          keys: Array.from(activeDeleteKeys),
-          ...opts,
+          keys: keysToDelete,
+          ...deleteOpts,
         },
         dirs
       );
@@ -677,7 +919,8 @@ export function App() {
         (res.codexBytesFreed ?? 0) +
         (res.deepseekBytesFreed ?? 0) +
         (res.cursorBytesFreed ?? 0) +
-        (res.antigravityBytesFreed ?? 0);
+        (res.antigravityBytesFreed ?? 0) +
+        (res.piBytesFreed ?? 0);
       const verb = res.mode === "prune_bloat" ? "Pruned bloat from" : "Removed";
       const parts: string[] = [
         `${verb} ${res.deletedKeys.length} session${
@@ -696,19 +939,49 @@ export function App() {
       if (totalSaved > 0) {
         parts.push(`${formatBytes(totalSaved)} freed on disk`);
       }
-      const backupNotes = [
-        res.backupPath,
-        res.claudeBackupPath,
-        res.codexBackupPath,
-        res.deepseekBackupPath,
-        res.cursorBackupPath,
-        res.antigravityBackupPath,
-      ]
-        .filter(
-          (v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx
-        )
-        .map((p) => `Backup saved to ${p}`);
-      setNotice({
+      const createdBackups: Array<{ agent: AgentId; path: string }> = [
+        res.claudeBackupPath
+          ? { agent: "claude-code", path: res.claudeBackupPath }
+          : null,
+        res.codexBackupPath
+          ? { agent: "codex", path: res.codexBackupPath }
+          : null,
+        res.deepseekBackupPath
+          ? { agent: "deepseek-harness", path: res.deepseekBackupPath }
+          : null,
+        res.cursorBackupPath
+          ? { agent: "cursor", path: res.cursorBackupPath }
+          : null,
+        res.antigravityBackupPath
+          ? { agent: "antigravity", path: res.antigravityBackupPath }
+          : null,
+        res.piBackupPath ? { agent: "pi", path: res.piBackupPath } : null,
+        res.backupPath ? { agent: "opencode", path: res.backupPath } : null,
+      ].filter(
+        (v, idx, arr): v is { agent: AgentId; path: string } =>
+          Boolean(v) && arr.findIndex((o) => o?.path === v?.path) === idx
+      );
+      const backupNotes = createdBackups.map(
+        (b) => `Backup saved to ${b.path}`
+      );
+      const noticeAction: NoticeAction | undefined =
+        createdBackups.length === 1
+          ? {
+              label: "Restore backup",
+              tone: "primary",
+              onClick: () =>
+                void handleRestoreBackup(
+                  backupBaseName(createdBackups[0].path),
+                  createdBackups[0].agent
+                ),
+            }
+          : createdBackups.length > 1
+          ? {
+              label: "View backups",
+              onClick: () => handleOpenMaintenance(createdBackups[0].agent),
+            }
+          : undefined;
+      showNotice({
         kind: "success",
         title: parts.join(" · "),
         detail:
@@ -719,21 +992,33 @@ export function App() {
             : res.warnings.length > 0
             ? res.warnings.join(" · ")
             : undefined,
+        action: noticeAction,
       });
       setDeleteOpen(false);
       if (deleteTargetKeys === null) {
-        setSelection((prev) => clearSelectionState(prev));
+        if (opts.keysOverride) {
+          setSelection((prev) => deselectKeysInView(prev, keysToDelete));
+        } else {
+          setSelection((prev) => clearSelectionState(prev));
+        }
       }
       setDeleteTargetKeys(null);
       await loadWorkspace(dirs);
     } catch (err) {
-      setNotice({
+      const msg = err instanceof Error ? err.message : String(err);
+      showNotice({
         kind: "error",
         title:
           opts.mode === "prune_bloat"
             ? "Failed to prune Claude Code bloat"
             : "Failed to remove sessions",
-        detail: err instanceof Error ? err.message : String(err),
+        detail: msg,
+        action: /running|active|locked/i.test(msg)
+          ? {
+              label: "Re-check processes",
+              onClick: () => void handleRecheckProcesses(),
+            }
+          : undefined,
       });
     } finally {
       setDeleteBusy(false);
@@ -751,7 +1036,7 @@ export function App() {
         { action, createBackup, forceWhileRunning },
         dirs
       );
-      setNotice({
+      showNotice({
         kind: "success",
         title: `${res.message}${
           res.bytesFreed > 0 ? ` (${formatBytes(res.bytesFreed)} freed)` : ""
@@ -762,10 +1047,17 @@ export function App() {
       });
       await loadWorkspace(dirs);
     } catch (err) {
-      setNotice({
+      const msg = err instanceof Error ? err.message : String(err);
+      showNotice({
         kind: "error",
         title: "Maintenance failed",
-        detail: err instanceof Error ? err.message : String(err),
+        detail: msg,
+        action: /running|active|locked/i.test(msg)
+          ? {
+              label: "Re-check processes",
+              onClick: () => void handleRecheckProcesses(),
+            }
+          : undefined,
       });
     } finally {
       setMaintenanceBusy(null);
@@ -777,7 +1069,7 @@ export function App() {
     try {
       const res = await postDeleteBackups({ names, agent }, dirs);
       const count = res.deletedNames.length;
-      setNotice({
+      showNotice({
         kind: "success",
         title: `Removed ${count} backup${count === 1 ? "" : "s"}${
           res.bytesFreed > 0 ? ` (${formatBytes(res.bytesFreed)} freed)` : ""
@@ -787,7 +1079,7 @@ export function App() {
       });
       await loadWorkspace(dirs);
     } catch (err) {
-      setNotice({
+      showNotice({
         kind: "error",
         title: "Failed to remove backups",
         detail: err instanceof Error ? err.message : String(err),
@@ -815,13 +1107,17 @@ export function App() {
   const agyRunningCount =
     (scan?.antigravityOverview.runningProcesses.length ?? 0) +
     (scan?.antigravityOverview.activeSessionIds.length ?? 0);
+  const piRunningCount =
+    (scan?.piOverview.runningProcesses.length ?? 0) +
+    (scan?.piOverview.activeSessionIds.length ?? 0);
   const anyRunning =
     opencodeRunningCount > 0 ||
     claudeActiveCount > 0 ||
     codexRunningCount > 0 ||
     deepseekRunningCount > 0 ||
     cursorRunningCount > 0 ||
-    agyRunningCount > 0;
+    agyRunningCount > 0 ||
+    piRunningCount > 0;
 
   const runningSummaryLabel = useMemo(() => {
     const parts: string[] = [];
@@ -838,6 +1134,14 @@ export function App() {
           : `Antigravity (${scan?.antigravityOverview.runningProcesses.length ?? 0})`
       );
     }
+    if (piRunningCount > 0) {
+      const liveCount = scan?.piOverview.activeSessionIds.length ?? 0;
+      parts.push(
+        liveCount > 0
+          ? `Pi (${liveCount} live)`
+          : `Pi (${scan?.piOverview.runningProcesses.length ?? 0})`
+      );
+    }
     return parts.join(" · ");
   }, [
     opencodeRunningCount,
@@ -846,8 +1150,11 @@ export function App() {
     deepseekRunningCount,
     cursorRunningCount,
     agyRunningCount,
+    piRunningCount,
     scan?.antigravityOverview.activeSessionIds.length,
     scan?.antigravityOverview.runningProcesses.length,
+    scan?.piOverview.activeSessionIds.length,
+    scan?.piOverview.runningProcesses.length,
   ]);
 
   const detectedCount = scan
@@ -882,17 +1189,29 @@ export function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Shown on compact screens; desktop uses the Sidebar Paths footer */}
             <button
               type="button"
               onClick={() => setPathsModalOpen(true)}
               title="Configure agent storage directories"
-              className="hidden h-8.5 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 font-mono text-xs text-zinc-700 shadow-2xs transition hover:bg-zinc-100 active:scale-[0.98] dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:shadow-none dark:hover:bg-zinc-800 sm:inline-flex"
+              className="hidden h-8.5 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 font-mono text-xs text-zinc-700 shadow-2xs transition hover:bg-zinc-100 active:scale-[0.98] dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:shadow-none dark:hover:bg-zinc-800 sm:inline-flex lg:hidden"
             >
               <FolderOpen className="h-3.5 w-3.5 shrink-0 opacity-75" />
               <span>
                 Paths ({detectedCount}/{AGENT_ORDER.length})
               </span>
             </button>
+
+            {lastScannedAt && (
+              <span
+                title={`Last scanned ${new Date(lastScannedAt).toLocaleTimeString()}`}
+                className="hidden font-mono text-[11px] text-zinc-400 dark:text-zinc-500 xl:inline"
+              >
+                {loading
+                  ? "Scanning…"
+                  : `Scanned ${formatRelativeTime(lastScannedAt)}`}
+              </span>
+            )}
 
             <button
               type="button"
@@ -905,6 +1224,16 @@ export function App() {
               <RefreshCw
                 className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
               />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShortcutsOpen(true)}
+              title="Keyboard shortcuts (?)"
+              aria-label="Keyboard shortcuts"
+              className="inline-flex h-8.5 w-8.5 items-center justify-center rounded-lg border border-zinc-300 bg-white text-zinc-600 shadow-2xs transition hover:bg-zinc-100 hover:text-zinc-900 active:scale-[0.97] dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:shadow-none dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            >
+              <HelpCircle className="h-3.5 w-3.5" />
             </button>
 
             <div className="hidden h-5 w-px bg-zinc-200 dark:bg-zinc-800 sm:block" />
@@ -948,18 +1277,24 @@ export function App() {
             <button
               type="button"
               onClick={handleRecheckProcesses}
+              disabled={processChecking}
               title={
                 anyRunning
                   ? `Running/active: ${runningSummaryLabel}. Click to re-check.`
                   : "All monitored agents idle. Click to re-check."
               }
-              className={`inline-flex h-8.5 max-w-[260px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition active:scale-[0.98] ${
+              className={`inline-flex h-8.5 max-w-[260px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition active:scale-[0.98] disabled:opacity-70 ${
                 anyRunning
                   ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100/80 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/15"
                   : "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100/80 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/15"
               }`}
             >
-              {anyRunning ? (
+              {processChecking ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  <span>Checking…</span>
+                </>
+              ) : anyRunning ? (
                 <>
                   <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500 dark:bg-amber-400" />
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
@@ -968,55 +1303,44 @@ export function App() {
               ) : (
                 <>
                   <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-                  <span>Safe to edit</span>
+                  <span>{processJustChecked ? "Verified safe" : "Safe to edit"}</span>
                 </>
               )}
             </button>
           </div>
         </div>
+        {loading && scan && (
+          <div className="h-0.5 w-full overflow-hidden bg-zinc-200/70 dark:bg-zinc-800/70">
+            <div className="h-full w-1/2 animate-pulse bg-amber-500 dark:bg-amber-400" />
+          </div>
+        )}
       </header>
 
       <main className="mx-auto max-w-[1720px] px-4 py-4 sm:px-5">
-        {/* Toast Notice */}
-        {notice && (
-          <div
-            role="status"
-            className={`animate-occ-slide-down mb-4 flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-[13px] shadow-xs ${
-              notice.kind === "success"
-                ? "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-200"
-                : "border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-200"
-            }`}
-          >
-            <div className="flex items-start gap-2.5">
-              {notice.kind === "success" ? (
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-              ) : (
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
-              )}
-              <div>
-                <div className="font-semibold">{notice.title}</div>
-                {notice.detail && (
-                  <div className="mt-0.5 font-mono text-xs opacity-85">
-                    {notice.detail}
-                  </div>
-                )}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setNotice(null)}
-              aria-label="Dismiss notification"
-              className="rounded-md p-1 opacity-70 transition hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
-
         {scanError && (
-          <div className="animate-occ-slide-down mb-4 rounded-xl border border-rose-300 bg-rose-50 p-4 text-[13px] text-rose-900 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-200">
-            <div className="font-semibold">Unable to scan agent storage</div>
-            <div className="mt-1 font-mono text-xs">{scanError}</div>
+          <div className="animate-occ-slide-down mb-4 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-rose-300 bg-rose-50 p-4 text-[13px] text-rose-900 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-200">
+            <div>
+              <div className="font-semibold">Unable to scan agent storage</div>
+              <div className="mt-1 font-mono text-xs">{scanError}</div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPathsModalOpen(true)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-2.5 text-xs font-medium text-rose-800 transition hover:bg-rose-50 dark:border-rose-500/40 dark:bg-zinc-900 dark:text-rose-200"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                Configure Paths
+              </button>
+              <button
+                type="button"
+                onClick={() => loadWorkspace(dirs)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-rose-600 px-3 text-xs font-semibold text-white transition hover:bg-rose-500"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Retry Scan
+              </button>
+            </div>
           </div>
         )}
 
@@ -1025,8 +1349,8 @@ export function App() {
             <div className="flex items-center gap-2 text-[13px] font-medium text-zinc-500 dark:text-zinc-400">
               <Loader2 className="h-4 w-4 animate-spin text-amber-500" />
               <span>
-                Scanning OpenCode, Claude Code, Codex, DeepSeek, Cursor &amp;
-                Antigravity storage…
+                Scanning OpenCode, Claude Code, Codex, DeepSeek, Cursor,
+                Antigravity &amp; Pi storage…
               </span>
             </div>
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
@@ -1078,15 +1402,19 @@ export function App() {
                 deepseekOverview={scan.deepseekOverview}
                 cursorOverview={scan.cursorOverview}
                 antigravityOverview={scan.antigravityOverview}
+                piOverview={scan.piOverview}
                 agents={scan.agents}
                 activeSources={filter.sources ?? []}
                 activeRoleFilter={filter.roleFilter ?? "all"}
+                collapsed={overviewCollapsed}
+                onToggleCollapsed={() => setOverviewCollapsed((v) => !v)}
                 onSelectAgent={handleSelectAgent}
                 onToggleSource={handleToggleOverviewSource}
                 onToggleRoleFilter={(role) =>
                   setFilter((prev) => ({ ...prev, roleFilter: role }))
                 }
                 onOpenMaintenance={handleOpenMaintenance}
+                onOpenPaths={() => setPathsModalOpen(true)}
                 onFilterLegacyDuplicates={() =>
                   setFilter((prev) => ({
                     ...prev,
@@ -1112,8 +1440,15 @@ export function App() {
                 hasCodexJsonl={
                   scan.overview.sources["codex-jsonl"].sessionCount > 0
                 }
+                selectedCount={selectedKeys.size}
+                onlySelected={onlySelected}
+                searchInputRef={searchInputRef}
+                onToggleOnlySelected={() => setOnlySelected((v) => !v)}
                 onChange={setFilter}
-                onReset={() => setFilter(INITIAL_FILTER)}
+                onReset={() => {
+                  setFilter(INITIAL_FILTER);
+                  setOnlySelected(false);
+                }}
               />
 
               {/* Main Workspace: Projects View or Split Sessions Table + Peek Drawer */}
@@ -1144,6 +1479,7 @@ export function App() {
                     <SessionTable
                       sessions={filteredSessions}
                       totalCount={agentScopedSessions.length}
+                      hasActiveFilters={hasAnyActiveFilter}
                       filterKey={tableFilterKey}
                       selectedKeys={selectedKeys}
                       selectedBytes={selectedBytes}
@@ -1163,6 +1499,9 @@ export function App() {
                           selectKeysInView(prev, orderedFilteredKeys)
                         )
                       }
+                      onSelectPage={(pageKeys) =>
+                        setSelection((prev) => selectKeysInView(prev, pageKeys))
+                      }
                       onUnselectAllFiltered={() =>
                         setSelection((prev) =>
                           deselectKeysInView(prev, orderedFilteredKeys)
@@ -1176,6 +1515,18 @@ export function App() {
                           invertSelectionKeys(prev, orderedFilteredKeys)
                         )
                       }
+                      onInspectHiddenSelection={() => {
+                        setActiveAgent("all");
+                        setFilter(INITIAL_FILTER);
+                        setOnlySelected(true);
+                        setViewMode("sessions");
+                      }}
+                      onResetFilters={() => {
+                        setFilter(INITIAL_FILTER);
+                        setOnlySelected(false);
+                      }}
+                      onOpenPaths={() => setPathsModalOpen(true)}
+                      onOpenShortcuts={() => setShortcutsOpen(true)}
                       onPeek={(k) => {
                         setSelection((prev) => ({ ...prev, focusKey: k }));
                         setPeekKey(k);
@@ -1202,6 +1553,7 @@ export function App() {
                         cursorAppDir={dirs.cursorAppDir}
                         grokDir={dirs.grokDir}
                         antigravityDir={dirs.antigravityDir}
+                        piDir={dirs.piDir}
                         selected={selectedKeys.has(peekKey)}
                         onToggleSelect={() =>
                           handleToggleSelect(
@@ -1211,6 +1563,7 @@ export function App() {
                           )
                         }
                         onPeekKey={(nextKey) => setPeekKey(nextKey)}
+                        onRescan={() => loadWorkspace(dirs)}
                         onClose={() => setPeekKey(null)}
                       />
                     </div>
@@ -1221,6 +1574,66 @@ export function App() {
           </div>
         )}
       </main>
+
+      {/* Floating Non-Disruptive Toast Stack */}
+      {notice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`animate-occ-slide-down fixed right-5 bottom-5 z-50 w-[calc(100vw-2.5rem)] max-w-md rounded-xl border px-4 py-3 text-[13px] shadow-xl backdrop-blur-md ${
+            notice.kind === "success"
+              ? "border-emerald-300 bg-emerald-50/95 text-emerald-900 dark:border-emerald-500/40 dark:bg-zinc-900/95 dark:text-emerald-200"
+              : "border-rose-300 bg-rose-50/95 text-rose-900 dark:border-rose-500/40 dark:bg-zinc-900/95 dark:text-rose-200"
+          }`}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex min-w-0 items-start gap-2.5">
+              {notice.kind === "success" ? (
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+              )}
+              <div className="min-w-0">
+                <div className="font-semibold">{notice.title}</div>
+                {notice.detail && (
+                  <div className="mt-0.5 break-all font-mono text-[11px] opacity-85">
+                    {notice.detail}
+                  </div>
+                )}
+                {notice.action && (
+                  <div className="mt-2">
+                    <button
+                      type="button"
+                      disabled={restoreBusy || processChecking}
+                      onClick={notice.action.onClick}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition active:scale-[0.98] disabled:opacity-50 ${
+                        notice.action.tone === "primary"
+                          ? "bg-emerald-600 text-white hover:bg-emerald-500"
+                          : "border border-current/25 bg-white/70 hover:bg-white dark:bg-white/10 dark:hover:bg-white/15"
+                      }`}
+                    >
+                      {notice.action.label}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              aria-label="Dismiss notification"
+              className="shrink-0 rounded-md p-1 opacity-70 transition hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      <ShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+      />
 
       <StoragePathsModal
         open={pathsModalOpen}
@@ -1239,6 +1652,9 @@ export function App() {
             initialMode={deleteInitialMode}
             allSessions={scan.sessions}
             selectedKeys={activeDeleteKeys}
+            visibleSelectedKeys={
+              deleteTargetKeys === null ? visibleSelectedKeys : undefined
+            }
             opencodeRunningProcesses={scan.overview.runningProcesses}
             codexRunningProcesses={scan.codexOverview.runningProcesses}
             deepseekRunningProcesses={scan.deepseekOverview.runningProcesses}
@@ -1246,6 +1662,7 @@ export function App() {
             antigravityRunningProcesses={
               scan.antigravityOverview.runningProcesses
             }
+            piRunningProcesses={scan.piOverview.runningProcesses}
             busy={deleteBusy}
             onRecheckProcesses={handleRecheckProcesses}
             onConfirm={handleConfirmDelete}
@@ -1263,11 +1680,14 @@ export function App() {
             deepseekOverview={scan.deepseekOverview}
             cursorOverview={scan.cursorOverview}
             antigravityOverview={scan.antigravityOverview}
+            piOverview={scan.piOverview}
             busyAction={maintenanceBusy}
             backupsBusy={backupsBusy}
+            restoreBusy={restoreBusy}
             onRecheckProcesses={handleRecheckProcesses}
             onRunAction={handleRunMaintenance}
             onDeleteBackups={handleDeleteBackups}
+            onRestoreBackup={handleRestoreBackup}
             onClose={() => setMaintenanceOpen(false)}
           />
         </>
