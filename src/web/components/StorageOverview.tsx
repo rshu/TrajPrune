@@ -1289,6 +1289,9 @@ export function StorageOverviewCards({
               {cursorOverview.emptyDraftCount > 0
                 ? `${cursorOverview.emptyDraftCount} empty drafts`
                 : `Freelist ${formatBytes(cursorOverview.vscdbFreelistBytes)}`}
+              {cursorOverview.archivedCount > 0
+                ? ` · ${cursorOverview.archivedCount} archived`
+                : ""}
             </span>
             {cursorOverview.migratedDuplicateCount > 0 && (
               <button
@@ -1704,6 +1707,11 @@ export function StorageOverviewCards({
               <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
               memory/ protected ({formatBytes(claudeOverview.memoryBytes)})
             </span>
+            {claudeOverview.archivedCount > 0 && (
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
+                {claudeOverview.archivedCount} archived
+              </span>
+            )}
           </div>
         </div>
 

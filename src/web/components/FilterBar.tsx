@@ -710,72 +710,73 @@ export function FilterBar({
           <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
         </div>
 
-        {/* Role & Archive filters (OpenCode, Codex, DeepSeek, Cursor & Antigravity) */}
+        {/* Role filter (OpenCode, Codex, DeepSeek, Cursor & Antigravity) */}
         {activeAgent !== "claude-code" && activeAgent !== "pi" && (
-          <>
-            <div className="relative inline-flex items-center">
-              <select
-                aria-label="Filter by thread role"
-                value={filter.roleFilter ?? "all"}
-                onChange={(e) =>
-                  update({
-                    roleFilter: e.target.value as
-                      | "all"
-                      | "root"
-                      | "subagents"
-                      | "guardian",
-                  })
-                }
-                className={selectClass}
-              >
-                <option value="all" className={optionClass}>
-                  {activeAgent === "codex" ? "All threads" : "All roles"}
+          <div className="relative inline-flex items-center">
+            <select
+              aria-label="Filter by thread role"
+              value={filter.roleFilter ?? "all"}
+              onChange={(e) =>
+                update({
+                  roleFilter: e.target.value as
+                    | "all"
+                    | "root"
+                    | "subagents"
+                    | "guardian",
+                })
+              }
+              className={selectClass}
+            >
+              <option value="all" className={optionClass}>
+                {activeAgent === "codex" ? "All threads" : "All roles"}
+              </option>
+              <option value="root" className={optionClass}>
+                {activeAgent === "codex"
+                  ? "User threads only"
+                  : "Root / user only"}
+              </option>
+              <option value="subagents" className={optionClass}>
+                Subagents only
+              </option>
+              {(activeAgent === "codex" ||
+                (activeAgent === "all" && codexGuardianCount > 0)) && (
+                <option value="guardian" className={optionClass}>
+                  Guardian reviews
                 </option>
-                <option value="root" className={optionClass}>
-                  {activeAgent === "codex"
-                    ? "User threads only"
-                    : "Root / user only"}
-                </option>
-                <option value="subagents" className={optionClass}>
-                  Subagents only
-                </option>
-                {(activeAgent === "codex" ||
-                  (activeAgent === "all" && codexGuardianCount > 0)) && (
-                  <option value="guardian" className={optionClass}>
-                    Guardian reviews
-                  </option>
-                )}
-              </select>
-              <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
-            </div>
+              )}
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
+          </div>
+        )}
 
-            <div className="relative inline-flex items-center">
-              <select
-                aria-label="Filter by archive status"
-                value={filter.archivedFilter ?? "all"}
-                onChange={(e) =>
-                  update({
-                    archivedFilter: e.target.value as
-                      | "all"
-                      | "active"
-                      | "archived",
-                  })
-                }
-                className={selectClass}
-              >
-                <option value="all" className={optionClass}>
-                  Active + archived
-                </option>
-                <option value="active" className={optionClass}>
-                  Active only
-                </option>
-                <option value="archived" className={optionClass}>
-                  Archived only
-                </option>
-              </select>
-              <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
-            </div>
-          </>
+        {/* Archive filter (all agents except Pi, which has no archive state) */}
+        {activeAgent !== "pi" && (
+          <div className="relative inline-flex items-center">
+            <select
+              aria-label="Filter by archive status"
+              value={filter.archivedFilter ?? "all"}
+              onChange={(e) =>
+                update({
+                  archivedFilter: e.target.value as
+                    | "all"
+                    | "active"
+                    | "archived",
+                })
+              }
+              className={selectClass}
+            >
+              <option value="all" className={optionClass}>
+                Active + archived
+              </option>
+              <option value="active" className={optionClass}>
+                Active only
+              </option>
+              <option value="archived" className={optionClass}>
+                Archived only
+              </option>
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
+          </div>
         )}
 
         {/* Min size */}

@@ -6,6 +6,7 @@ import { createDemoFixture } from "../src/server/fixtures.js";
 import {
   deleteSessions,
   peekSession,
+  restoreAgentBackup,
   runMaintenance,
   scanWorkspace,
 } from "../src/server/scanner.js";
@@ -445,5 +446,114 @@ describe("Multi-generation OpenCode storage adapters", () => {
     expect(res.deletedKeys).toEqual([]);
     expect(res.backupPath).toBeNull();
     expect(fs.existsSync(path.join(dir, BACKUPS_DIR_NAME))).toBe(false);
+  });
+
+  it("scans, peeks, deletes, and restores OpenCode channel DBs (opencode-local.db) and inherits project.time_archived", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "occ-channel-test-"));
+    tempDirs.push(dir);
+
+    // 1. Primary opencode.db has an archived project + a session_v2 whose own time_archived is NULL
+    const mainDbPath = path.join(dir, "opencode.db");
+    const mainDb = await openSqlite(mainDbPath, { readonly: false, create: true });
+    try {
+      mainDb.exec(`
+        CREATE TABLE project (
+          id TEXT PRIMARY KEY,
+          worktree TEXT,
+          time_archived INTEGER
+        );
+        CREATE TABLE session_v2 (
+          id TEXT PRIMARY KEY,
+          project_id TEXT,
+          title TEXT,
+          time_created INTEGER,
+          time_updated INTEGER,
+          time_archived INTEGER
+        );
+      `);
+      mainDb.run(
+        `INSERT INTO project VALUES ('proj_arch', '/Users/dev/archived-repo', 1790000000000)`
+      );
+      mainDb.run(
+        `INSERT INTO session_v2 VALUES ('ses_v2_proj_arch', 'proj_arch', 'Under archived project', 1789000000000, 1789500000000, NULL)`
+      );
+    } finally {
+      mainDb.close();
+    }
+
+    // 2. Channel DB opencode-local.db holds sqlite-v1 sessions
+    const localDbPath = path.join(dir, "opencode-local.db");
+    const localDb = await openSqlite(localDbPath, { readonly: false, create: true });
+    try {
+      localDb.exec(`
+        CREATE TABLE project (id TEXT PRIMARY KEY, worktree TEXT, time_archived INTEGER);
+        CREATE TABLE session (
+          id TEXT PRIMARY KEY,
+          project_id TEXT,
+          directory TEXT,
+          title TEXT,
+          time_created INTEGER,
+          time_updated INTEGER,
+          time_archived INTEGER
+        );
+        CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+      `);
+      localDb.run(
+        `INSERT INTO project VALUES ('proj_local', '/Users/dev/local-repo', NULL)`
+      );
+      localDb.run(
+        `INSERT INTO session VALUES ('ses_local_01', 'proj_local', '/Users/dev/local-repo', 'Local channel session', 1788000000000, 1788500000000, NULL)`
+      );
+      localDb.run(
+        `INSERT INTO message VALUES ('msg_1', 'ses_local_01', 1788000001000, ?)`,
+        JSON.stringify({ role: "user", text: "Hello from opencode-local.db" })
+      );
+    } finally {
+      localDb.close();
+    }
+
+    const scan = await scanWorkspace(dir);
+    expect(scan.sessions.length).toBe(2);
+
+    const v2Sess = scan.sessions.find((s) => s.id === "ses_v2_proj_arch")!;
+    expect(v2Sess.timeArchived).toBe(1790000000000);
+
+    const localSess = scan.sessions.find((s) => s.id === "ses_local_01")!;
+    expect(localSess.source).toBe("sqlite-v1");
+    expect(localSess.timeArchived).toBeNull();
+
+    // Peek both sessions (including inherited project archive + channel DB path)
+    const v2Peek = await peekSession(dir, "sqlite-v2:ses_v2_proj_arch");
+    expect(v2Peek?.summary.timeArchived).toBe(1790000000000);
+
+    const localPeek = await peekSession(dir, "sqlite-v1:ses_local_01");
+    expect(localPeek?.summary.id).toBe("ses_local_01");
+    expect(localPeek?.storagePaths.some((p) => p.includes("opencode-local.db"))).toBe(true);
+
+    // Delete session from opencode-local.db with backup, then restore backup
+    const del = await deleteSessions(dir, {
+      keys: ["sqlite-v1:ses_local_01"],
+      createBackup: true,
+      vacuumAfter: false,
+      forceWhileRunning: true,
+    });
+    expect(del.deletedBySource["sqlite-v1"]).toBe(1);
+    expect(del.backupPath).not.toBeNull();
+    expect(fs.existsSync(path.join(del.backupPath!, "opencode-local.db"))).toBe(true);
+
+    const afterDel = await scanWorkspace(dir);
+    expect(afterDel.sessions.length).toBe(1);
+
+    const backupName = path.basename(del.backupPath!);
+    const restored = await restoreAgentBackup(dir, {
+      agent: "opencode",
+      name: backupName,
+      forceWhileRunning: true,
+    });
+    expect(restored.filesRestored).toBe(1);
+
+    const afterRestore = await scanWorkspace(dir);
+    expect(afterRestore.sessions.length).toBe(2);
+    expect(afterRestore.sessions.some((s) => s.id === "ses_local_01")).toBe(true);
   });
 });

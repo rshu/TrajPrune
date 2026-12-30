@@ -29,7 +29,7 @@ import {
   listBackups,
   vacuumDatabase,
 } from "../safety.js";
-import { listTables, openSqlite } from "../sqlite-driver.js";
+import { getTableColumns, listTables, openSqlite } from "../sqlite-driver.js";
 
 export interface CursorDirs {
   /** ~/.cursor (Cursor CLI chats, projects/agent-transcripts, canvases) */
@@ -298,6 +298,7 @@ interface CompanionTranscriptInfo {
   jsonlPath: string | null;
   encodedProject: string;
   decodedProject: string | null;
+  originRoot: "cursor" | "grok";
   bytes: number;
   subagentBytes: number;
   subagentCount: number;
@@ -314,13 +315,27 @@ function indexCursorCompanions(dirs: CursorDirs): {
   let totalTranscriptsBytes = 0;
   let totalAgentStoresBytes = 0;
 
-  // 1. ~/.cursor/projects/<encoded>/agent-transcripts/<uuid>/
+  // 1. Companion agent-transcripts under ~/.cursor/projects and ~/.grok/agent-host-daemon/projects
   const resolvedCursor = resolveOptDir(dirs.cursorDir);
   const resolvedApp = resolveOptDir(dirs.cursorAppDir);
   const resolvedGrok = resolveOptDir(dirs.grokDir);
 
+  const projectRoots: Array<{ root: string; originRoot: "cursor" | "grok" }> = [];
   if (resolvedCursor) {
-    const projRoot = path.join(resolvedCursor, "projects");
+    projectRoots.push({
+      root: path.join(resolvedCursor, "projects"),
+      originRoot: "cursor",
+    });
+  }
+  if (resolvedGrok) {
+    projectRoots.push({
+      root: path.join(resolvedGrok, "agent-host-daemon", "projects"),
+      originRoot: "grok",
+    });
+  }
+
+  const seenTranscriptDirs = new Set<string>();
+  for (const { root: projRoot, originRoot } of projectRoots) {
     for (const projEntry of safeReadDir(projRoot)) {
       if (!projEntry.isDirectory()) continue;
       const atDir = path.join(projRoot, projEntry.name, "agent-transcripts");
@@ -330,6 +345,10 @@ function indexCursorCompanions(dirs: CursorDirs): {
         if (!chatEntry.isDirectory()) continue;
         const cid = chatEntry.name;
         const full = path.join(atDir, cid);
+        const resolvedFull = path.resolve(full);
+        if (seenTranscriptDirs.has(resolvedFull)) continue;
+        seenTranscriptDirs.add(resolvedFull);
+
         const bytes = getDirectoryBytesCached(full, 60_000);
         totalTranscriptsBytes += bytes;
 
@@ -350,6 +369,7 @@ function indexCursorCompanions(dirs: CursorDirs): {
           jsonlPath: fs.existsSync(mainJsonl) ? mainJsonl : null,
           encodedProject: projEntry.name,
           decodedProject: decodeCursorProjectDir(projEntry.name),
+          originRoot,
           bytes,
           subagentBytes,
           subagentCount,
@@ -483,33 +503,82 @@ function loadMigratedToGrokIds(cursorAppDir: string): Set<string> {
   return held;
 }
 
-async function loadWorkspaceComposerMap(
-  cursorAppDir: string
-): Promise<Map<string, string>> {
-  const composerToFolder = new Map<string, string>();
+interface WorkspaceComposerMeta {
+  folder: string | null;
+  isArchived: boolean;
+  archivedAt: number | null;
+}
+
+function resolvePositiveEpochMs(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return raw < 1e11 ? Math.round(raw * 1000) : Math.round(raw);
+  }
+  if (typeof raw === "string" && raw.trim()) {
+    const asNum = Number(raw.trim());
+    if (Number.isFinite(asNum) && asNum > 0) {
+      return asNum < 1e11 ? Math.round(asNum * 1000) : Math.round(asNum);
+    }
+    const parsed = Date.parse(raw.trim());
+    if (!Number.isNaN(parsed) && parsed > 0) return parsed;
+  }
+  return null;
+}
+
+function extractWorkspaceIdentifierPath(raw: unknown): string | null {
+  if (typeof raw === "string") return uriToFsPath(raw);
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  for (const field of ["uri", "folder", "configPath", "fsPath", "path"]) {
+    const val = obj[field];
+    if (typeof val === "string") {
+      const p = uriToFsPath(val);
+      if (p) return p;
+    } else if (val && typeof val === "object") {
+      const nested = val as Record<string, unknown>;
+      for (const nf of ["fsPath", "path", "external"]) {
+        if (typeof nested[nf] === "string") {
+          const p = uriToFsPath(String(nested[nf]));
+          if (p) return p;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+async function loadWorkspaceComposerInfo(cursorAppDir: string): Promise<{
+  byComposerId: Map<string, WorkspaceComposerMeta>;
+  folderByWorkspaceId: Map<string, string>;
+}> {
+  const byComposerId = new Map<string, WorkspaceComposerMeta>();
+  const folderByWorkspaceId = new Map<string, string>();
   const wsRoot = path.join(
     path.resolve(cursorAppDir),
     "User",
     "workspaceStorage"
   );
-  if (!fs.existsSync(wsRoot)) return composerToFolder;
+  if (!fs.existsSync(wsRoot)) return { byComposerId, folderByWorkspaceId };
 
   for (const entry of safeReadDir(wsRoot)) {
     if (!entry.isDirectory()) continue;
     const wsDir = path.join(wsRoot, entry.name);
     const wsJsonPath = path.join(wsDir, "workspace.json");
-    if (!fs.existsSync(wsJsonPath)) continue;
-    const wsJson = safeJsonParse<Record<string, unknown>>(
-      fs.readFileSync(wsJsonPath, "utf8")
-    );
-    const folder = uriToFsPath(
-      typeof wsJson?.folder === "string"
-        ? wsJson.folder
-        : typeof wsJson?.workspace === "string"
-        ? wsJson.workspace
-        : null
-    );
-    if (!folder) continue;
+    let folder: string | null = null;
+    if (fs.existsSync(wsJsonPath)) {
+      const wsJson = safeJsonParse<Record<string, unknown>>(
+        fs.readFileSync(wsJsonPath, "utf8")
+      );
+      folder = uriToFsPath(
+        typeof wsJson?.folder === "string"
+          ? wsJson.folder
+          : typeof wsJson?.workspace === "string"
+          ? wsJson.workspace
+          : null
+      );
+      if (folder) {
+        folderByWorkspaceId.set(entry.name, folder);
+      }
+    }
 
     const wsDbPath = path.join(wsDir, "state.vscdb");
     if (!fs.existsSync(wsDbPath)) continue;
@@ -527,16 +596,21 @@ async function loadWorkspaceComposerMap(
         );
         const list = Array.isArray(data?.allComposers) ? data.allComposers : [];
         for (const item of list) {
-          if (
-            item &&
-            typeof item === "object" &&
-            typeof (item as Record<string, unknown>).composerId === "string"
-          ) {
-            composerToFolder.set(
-              String((item as Record<string, unknown>).composerId),
-              folder
-            );
-          }
+          if (!item || typeof item !== "object") continue;
+          const rec = item as Record<string, unknown>;
+          if (typeof rec.composerId !== "string" || !rec.composerId) continue;
+          const cid = rec.composerId;
+          const archivedAt = resolvePositiveEpochMs(rec.archivedAt);
+          const isArchived =
+            rec.isArchived === true ||
+            rec.archived === true ||
+            archivedAt !== null;
+          const prev = byComposerId.get(cid);
+          byComposerId.set(cid, {
+            folder: prev?.folder ?? folder,
+            isArchived: Boolean(prev?.isArchived || isArchived),
+            archivedAt: prev?.archivedAt ?? archivedAt,
+          });
         }
       } finally {
         db.close();
@@ -545,7 +619,7 @@ async function loadWorkspaceComposerMap(
       // ignore unreadable workspace DB
     }
   }
-  return composerToFolder;
+  return { byComposerId, folderByWorkspaceId };
 }
 
 export async function scanCursor(dirs: CursorDirs): Promise<{
@@ -580,9 +654,12 @@ export async function scanCursor(dirs: CursorDirs): Promise<{
   const migratedLedgerIds = resolvedApp
     ? loadMigratedToGrokIds(resolvedApp)
     : new Set<string>();
-  const workspaceFolderByComposer = vscdbExists
-    ? await loadWorkspaceComposerMap(resolvedApp)
-    : new Map<string, string>();
+  const workspaceInfo = vscdbExists
+    ? await loadWorkspaceComposerInfo(resolvedApp)
+    : {
+        byComposerId: new Map<string, WorkspaceComposerMeta>(),
+        folderByWorkspaceId: new Map<string, string>(),
+      };
 
   const sessions: SessionSummary[] = [];
   const grokIds = new Set<string>();
@@ -621,9 +698,10 @@ export async function scanCursor(dirs: CursorDirs): Promise<{
           )
         : [];
       const compTranscripts = companions.transcriptsById.get(id) ?? [];
+      const wsMeta = workspaceInfo.byComposerId.get(id);
       const cwd =
         wsPaths[0] ??
-        workspaceFolderByComposer.get(id) ??
+        wsMeta?.folder ??
         compTranscripts.find((t) => t.decodedProject)?.decodedProject ??
         null;
       if (cwd) projectById.set(id, cwd);
@@ -636,7 +714,11 @@ export async function scanCursor(dirs: CursorDirs): Promise<{
         typeof meta?.updatedAtMs === "number"
           ? meta.updatedAtMs
           : Math.round(st?.mtimeMs ?? createdAt);
-      const isArchived = meta?.isArchived === true;
+      const grokArchivedAt = resolvePositiveEpochMs(meta?.archivedAt);
+      const isArchived =
+        meta?.isArchived === true ||
+        meta?.archived === true ||
+        grokArchivedAt !== null;
       const parentId = grokParentByChild.get(id) ?? null;
       const isSubagent = Boolean(parentId);
 
@@ -673,7 +755,9 @@ export async function scanCursor(dirs: CursorDirs): Promise<{
         model: null,
         timeCreated: createdAt,
         timeUpdated: Math.max(createdAt, updatedAt),
-        timeArchived: isArchived ? Math.max(createdAt, updatedAt) : null,
+        timeArchived: isArchived
+          ? grokArchivedAt ?? Math.max(createdAt, updatedAt)
+          : null,
         messageCount: 0,
         partCount: 0,
         eventCount: 0,
@@ -706,7 +790,7 @@ export async function scanCursor(dirs: CursorDirs): Promise<{
     }
   }
 
-  // ---- 2. Cursor IDE state.vscdb (cursorDiskKV) ----
+  // ---- 2. Cursor IDE state.vscdb (cursorDiskKV + composerHeaders) ----
   let vscdbBytes = 0;
   let vscdbFreelistBytes = 0;
   if (vscdbExists) {
@@ -718,6 +802,19 @@ export async function scanCursor(dirs: CursorDirs): Promise<{
       const db = await openSqlite(vscdbPath, { readonly: true });
       try {
         const tables = listTables(db);
+        const perCid = new Map<
+          string,
+          {
+            composerBytes: number;
+            bubbleCount: number;
+            bubbleBytes: number;
+            checkpointBytes: number;
+            diffBytes: number;
+            otherBytes: number;
+          }
+        >();
+        const vscdbSummaries = new Map<string, SessionSummary>();
+
         if (tables.has("cursorDiskKV")) {
           // Single fast aggregate query for per-composer row counts & sizes
           const sizeRows = db.all<{
@@ -748,17 +845,6 @@ export async function scanCursor(dirs: CursorDirs): Promise<{
             GROUP BY prefix, cid
           `);
 
-          const perCid = new Map<
-            string,
-            {
-              composerBytes: number;
-              bubbleCount: number;
-              bubbleBytes: number;
-              checkpointBytes: number;
-              diffBytes: number;
-              otherBytes: number;
-            }
-          >();
           for (const r of sizeRows) {
             if (!r.cid) continue;
             let acc = perCid.get(r.cid);
@@ -787,7 +873,6 @@ export async function scanCursor(dirs: CursorDirs): Promise<{
             `SELECT key, value FROM cursorDiskKV WHERE key LIKE 'composerData:%'`
           );
 
-          const vscdbSummaries = new Map<string, SessionSummary>();
           for (const r of compRows) {
             const id = r.key.slice("composerData:".length);
             if (!id || id === "empty-state-draft" || !isSafeSessionId(id)) {
@@ -842,10 +927,11 @@ export async function scanCursor(dirs: CursorDirs): Promise<{
             const firstWsUri =
               typeof wsUris[0] === "string" ? uriToFsPath(wsUris[0]) : null;
             const compTranscripts = companions.transcriptsById.get(id) ?? [];
+            const wsMeta = workspaceInfo.byComposerId.get(id);
             const cwd =
               firstWsUri ??
               projectById.get(id) ??
-              workspaceFolderByComposer.get(id) ??
+              wsMeta?.folder ??
               compTranscripts.find((t) => t.decodedProject)?.decodedProject ??
               null;
 
@@ -855,7 +941,15 @@ export async function scanCursor(dirs: CursorDirs): Promise<{
               typeof parsed.lastUpdatedAt === "number"
                 ? parsed.lastUpdatedAt
                 : createdAt;
-            const isArchived = parsed.isArchived === true;
+            const archivedAtMs =
+              resolvePositiveEpochMs(parsed.archivedAt) ??
+              wsMeta?.archivedAt ??
+              null;
+            const isArchived =
+              parsed.isArchived === true ||
+              parsed.archived === true ||
+              archivedAtMs !== null ||
+              Boolean(wsMeta?.isArchived);
 
             const dbTotal =
               (sz?.composerBytes ?? 0) +
@@ -902,7 +996,9 @@ export async function scanCursor(dirs: CursorDirs): Promise<{
               model,
               timeCreated: createdAt,
               timeUpdated: Math.max(createdAt, updatedAt),
-              timeArchived: isArchived ? Math.max(createdAt, updatedAt) : null,
+              timeArchived: isArchived
+                ? archivedAtMs ?? Math.max(createdAt, updatedAt)
+                : null,
               messageCount: headers.length || bubbleCount,
               partCount: bubbleCount,
               eventCount: 0,
@@ -926,12 +1022,246 @@ export async function scanCursor(dirs: CursorDirs): Promise<{
             sessions.push(summary);
             vscdbSummaries.set(id, summary);
           }
+        }
 
-          for (const s of vscdbSummaries.values()) {
-            if (s.parentId) {
-              const p = vscdbSummaries.get(s.parentId);
-              if (p) p.childKeys.push(s.key);
+        // Newer Cursor builds store composer metadata & archive state in `composerHeaders`
+        if (tables.has("composerHeaders")) {
+          const hCols = getTableColumns(db, "composerHeaders");
+          if (hCols.has("composerId")) {
+            const opt = (col: string) =>
+              hCols.has(col) ? `"${col}" AS "${col}"` : `NULL AS "${col}"`;
+            const hdrRows = db.all<Record<string, unknown>>(`
+              SELECT
+                "composerId" AS composerId,
+                ${opt("workspaceId")},
+                ${opt("createdAt")},
+                ${opt("lastUpdatedAt")},
+                ${opt("isArchived")},
+                ${opt("isSubagent")},
+                ${opt("subagentTypeName")},
+                ${opt("value")}
+              FROM composerHeaders
+            `);
+
+            for (const row of hdrRows) {
+              const id =
+                typeof row.composerId === "string"
+                  ? row.composerId.trim()
+                  : String(row.composerId ?? "").trim();
+              if (!id || id === "empty-state-draft" || !isSafeSessionId(id)) {
+                continue;
+              }
+              const rawVal = readBufferAsUtf8(row.value);
+              const parsed = rawVal
+                ? safeJsonParse<Record<string, unknown>>(rawVal)
+                : null;
+              const wsId =
+                typeof row.workspaceId === "string" && row.workspaceId.trim()
+                  ? row.workspaceId.trim()
+                  : null;
+              const wsMeta = workspaceInfo.byComposerId.get(id);
+              const headerArchivedAt =
+                resolvePositiveEpochMs(parsed?.archivedAt) ??
+                wsMeta?.archivedAt ??
+                null;
+              const isArchived =
+                Number(row.isArchived ?? 0) === 1 ||
+                parsed?.isArchived === true ||
+                parsed?.archived === true ||
+                headerArchivedAt !== null ||
+                Boolean(wsMeta?.isArchived);
+              const headerBytes = rawVal ? Buffer.byteLength(rawVal, "utf8") : 0;
+
+              const existing = vscdbSummaries.get(id);
+              if (existing) {
+                if (isArchived) {
+                  existing.timeArchived =
+                    headerArchivedAt ??
+                    existing.timeArchived ??
+                    Math.max(existing.timeCreated, existing.timeUpdated);
+                }
+                if (!existing.directory) {
+                  const fallbackDir =
+                    extractWorkspaceIdentifierPath(parsed?.workspaceIdentifier) ??
+                    (wsId ? workspaceInfo.folderByWorkspaceId.get(wsId) ?? null : null) ??
+                    wsMeta?.folder ??
+                    null;
+                  if (fallbackDir) {
+                    existing.directory = fallbackDir;
+                    existing.projectId = fallbackDir;
+                  }
+                }
+                if (!existing.isSubagent && Number(row.isSubagent ?? 0) === 1) {
+                  existing.isSubagent = true;
+                  existing.threadKind = "subagent";
+                }
+                if (
+                  !existing.agentNickname &&
+                  typeof row.subagentTypeName === "string" &&
+                  row.subagentTypeName.trim()
+                ) {
+                  existing.agentNickname = row.subagentTypeName.trim();
+                }
+                if (headerBytes > 0) {
+                  existing.bytes.session += headerBytes;
+                  existing.bytes.total += headerBytes;
+                }
+                continue;
+              }
+
+              vscdbIds.add(id);
+              const sz = perCid.get(id);
+              const bubbleCount = sz?.bubbleCount ?? 0;
+              const compTranscripts = companions.transcriptsById.get(id) ?? [];
+              const name =
+                typeof parsed?.name === "string" && parsed.name.trim()
+                  ? parsed.name.trim()
+                  : null;
+              const isEmptyDraft =
+                !name &&
+                bubbleCount === 0 &&
+                compTranscripts.length === 0 &&
+                (parsed?.isDraft === true || !parsed?.subtitle);
+              if (isEmptyDraft) {
+                emptyDraftCount += 1;
+              }
+
+              const subInfo =
+                parsed?.subagentInfo && typeof parsed.subagentInfo === "object"
+                  ? (parsed.subagentInfo as Record<string, unknown>)
+                  : null;
+              const parentId =
+                (typeof subInfo?.parentComposerId === "string" &&
+                subInfo.parentComposerId
+                  ? subInfo.parentComposerId
+                  : null) ??
+                (typeof parsed?.parentComposerId === "string" &&
+                parsed.parentComposerId
+                  ? parsed.parentComposerId
+                  : null);
+              const subagentType =
+                (typeof row.subagentTypeName === "string" &&
+                row.subagentTypeName.trim()
+                  ? row.subagentTypeName.trim()
+                  : null) ??
+                (typeof subInfo?.subagentTypeName === "string" &&
+                subInfo.subagentTypeName.trim()
+                  ? subInfo.subagentTypeName.trim()
+                  : null);
+              const isSubagent =
+                Number(row.isSubagent ?? 0) === 1 ||
+                Boolean(parentId) ||
+                Boolean(subagentType) ||
+                parsed?.isSubagent === true;
+
+              const modelConfig =
+                parsed?.modelConfig && typeof parsed.modelConfig === "object"
+                  ? (parsed.modelConfig as Record<string, unknown>)
+                  : null;
+              const model =
+                typeof modelConfig?.modelName === "string"
+                  ? modelConfig.modelName
+                  : null;
+
+              const cwd =
+                extractWorkspaceIdentifierPath(parsed?.workspaceIdentifier) ??
+                (wsId
+                  ? workspaceInfo.folderByWorkspaceId.get(wsId) ?? null
+                  : null) ??
+                wsMeta?.folder ??
+                projectById.get(id) ??
+                compTranscripts.find((t) => t.decodedProject)?.decodedProject ??
+                null;
+
+              const createdAt =
+                resolvePositiveEpochMs(row.createdAt) ??
+                resolvePositiveEpochMs(parsed?.createdAt) ??
+                0;
+              const updatedAt = Math.max(
+                createdAt,
+                resolvePositiveEpochMs(row.lastUpdatedAt) ??
+                  resolvePositiveEpochMs(parsed?.lastUpdatedAt) ??
+                  createdAt
+              );
+              const ownTranscriptBytes = grokIds.has(id)
+                ? 0
+                : compTranscripts.reduce((acc, t) => acc + t.bytes, 0);
+              const sessionBytes = (sz?.composerBytes ?? 0) + (headerBytes || 256);
+              const dbTotal =
+                sessionBytes +
+                (sz?.bubbleBytes ?? 0) +
+                (sz?.checkpointBytes ?? 0) +
+                (sz?.diffBytes ?? 0) +
+                (sz?.otherBytes ?? 0);
+
+              const summary: SessionSummary = {
+                key: makeSessionKey("cursor-vscdb", id),
+                id,
+                agent: "cursor",
+                source: "cursor-vscdb",
+                title: cleanTitle(
+                  name,
+                  isEmptyDraft
+                    ? `Empty Cursor draft (${id.slice(0, 8)})`
+                    : `Cursor Composer ${id.slice(0, 8)}`
+                ),
+                slug: null,
+                projectId: cwd,
+                directory: cwd,
+                parentId,
+                parentKey: parentId
+                  ? makeSessionKey("cursor-vscdb", parentId)
+                  : null,
+                childKeys: [],
+                isSubagent,
+                threadKind: isSubagent ? "subagent" : "user",
+                agentNickname: subagentType,
+                originator:
+                  typeof parsed?.unifiedMode === "string"
+                    ? parsed.unifiedMode
+                    : "composer",
+                version: null,
+                model,
+                timeCreated: createdAt,
+                timeUpdated: updatedAt,
+                timeArchived: isArchived
+                  ? headerArchivedAt ?? Math.max(createdAt, updatedAt)
+                  : null,
+                messageCount: bubbleCount,
+                partCount: bubbleCount,
+                eventCount: 0,
+                subagentFileCount: compTranscripts.reduce(
+                  (acc, t) => acc + t.subagentCount,
+                  0
+                ),
+                hasDiff:
+                  (sz?.diffBytes ?? 0) > 0 || (sz?.checkpointBytes ?? 0) > 0,
+                bytes: {
+                  session: sessionBytes,
+                  messages: sz?.bubbleBytes ?? 0,
+                  parts: ownTranscriptBytes + (sz?.otherBytes ?? 0),
+                  events: 0,
+                  diffs: (sz?.diffBytes ?? 0) + (sz?.checkpointBytes ?? 0),
+                  total: dbTotal + ownTranscriptBytes,
+                },
+                cost: null,
+                tokensInput: null,
+                tokensOutput: null,
+                tokensReasoning: null,
+                duplicateInSources: [],
+                isMigratedLegacy: false,
+              };
+
+              sessions.push(summary);
+              vscdbSummaries.set(id, summary);
             }
+          }
+        }
+
+        for (const s of vscdbSummaries.values()) {
+          if (s.parentId) {
+            const p = vscdbSummaries.get(s.parentId);
+            if (p) p.childKeys.push(s.key);
           }
         }
       } finally {
@@ -1425,19 +1755,46 @@ export async function peekCursorSession(
     if (fs.existsSync(vscdbPath)) {
       const db = await openSqlite(vscdbPath, { readonly: true });
       try {
-        const compRow = db.get<{ value: unknown }>(
-          `SELECT value FROM cursorDiskKV WHERE key = ?`,
-          `composerData:${sessionId}`
-        );
-        const comp = compRow
-          ? safeJsonParse<Record<string, unknown>>(readBufferAsUtf8(compRow.value))
-          : null;
-        if (comp) rawSession = comp;
+        const tables = listTables(db);
+        let comp: Record<string, unknown> | null = null;
 
-        const bubbleRows = db.all<{ key: string; value: unknown }>(
-          `SELECT key, value FROM cursorDiskKV WHERE key LIKE ?`,
-          `bubbleId:${sessionId}:%`
-        );
+        if (tables.has("cursorDiskKV")) {
+          const compRow = db.get<{ value: unknown }>(
+            `SELECT value FROM cursorDiskKV WHERE key = ?`,
+            `composerData:${sessionId}`
+          );
+          comp = compRow
+            ? safeJsonParse<Record<string, unknown>>(
+                readBufferAsUtf8(compRow.value)
+              )
+            : null;
+          if (comp) rawSession = comp;
+        }
+
+        if (tables.has("composerHeaders")) {
+          const hCols = getTableColumns(db, "composerHeaders");
+          if (hCols.has("composerId")) {
+            const hdrRow = db.get<Record<string, unknown>>(
+              `SELECT * FROM composerHeaders WHERE composerId = ?`,
+              sessionId
+            );
+            if (hdrRow && !comp) {
+              const parsedHdr = hdrRow.value
+                ? safeJsonParse<Record<string, unknown>>(
+                    readBufferAsUtf8(hdrRow.value)
+                  )
+                : null;
+              rawSession = parsedHdr ?? hdrRow;
+            }
+          }
+        }
+
+        const bubbleRows = tables.has("cursorDiskKV")
+          ? db.all<{ key: string; value: unknown }>(
+              `SELECT key, value FROM cursorDiskKV WHERE key LIKE ?`,
+              `bubbleId:${sessionId}:%`
+            )
+          : [];
         const bubbleById = new Map<string, Record<string, unknown>>();
         for (const br of bubbleRows) {
           const bid = br.key.slice(`bubbleId:${sessionId}:`.length);
@@ -1553,6 +1910,16 @@ export async function peekCursorSession(
           .sort((a, b) => b.bytes - a.bytes);
       } finally {
         db.close();
+      }
+    }
+
+    if (messages.length === 0) {
+      const jsonl = compTranscripts.find((t) => t.jsonlPath)?.jsonlPath;
+      if (jsonl) {
+        const parsed = parseJsonlTranscript(jsonl);
+        messages = parsed.messages;
+        messagesTruncated = parsed.truncated;
+        eventBreakdown = parsed.breakdown;
       }
     }
   } else if (source === "cursor-grok") {
@@ -1893,31 +2260,58 @@ export async function deleteCursorSessions(
     const deletedVscdbIds: string[] = [];
     const db = await openSqlite(vscdbPath, { readonly: false });
     try {
-      if (listTables(db).has("cursorDiskKV")) {
+      const tables = listTables(db);
+      const hasDiskKv = tables.has("cursorDiskKV");
+      const hasHeaders =
+        tables.has("composerHeaders") &&
+        getTableColumns(db, "composerHeaders").has("composerId");
+      if (hasDiskKv || hasHeaders) {
         db.exec("BEGIN IMMEDIATE;");
         try {
           for (const id of vscdbSet) {
-            const exists = db.get<{ k: string }>(
-              `SELECT key AS k FROM cursorDiskKV WHERE key = ?`,
-              `composerData:${id}`
-            );
-            if (!exists) continue;
-            const r1 = db.run(
-              `DELETE FROM cursorDiskKV
-               WHERE key = ?
-                  OR key LIKE ?
-                  OR key LIKE ?
-                  OR key LIKE ?
-                  OR key LIKE ?
-                  OR key LIKE ?`,
-              `composerData:${id}`,
-              `bubbleId:${id}:%`,
-              `checkpointId:${id}:%`,
-              `messageRequestContext:${id}:%`,
-              `codeBlockDiff:${id}:%`,
-              `codeBlockPartialInlineDiffFates:${id}:%`
-            );
-            rowsRemoved += r1.changes;
+            const inDiskKv = hasDiskKv
+              ? Boolean(
+                  db.get<{ k: string }>(
+                    `SELECT key AS k FROM cursorDiskKV WHERE key = ?`,
+                    `composerData:${id}`
+                  )
+                )
+              : false;
+            const inHeaders = hasHeaders
+              ? Boolean(
+                  db.get<{ k: string }>(
+                    `SELECT composerId AS k FROM composerHeaders WHERE composerId = ?`,
+                    id
+                  )
+                )
+              : false;
+            if (!inDiskKv && !inHeaders) continue;
+
+            if (hasDiskKv) {
+              const r1 = db.run(
+                `DELETE FROM cursorDiskKV
+                 WHERE key = ?
+                    OR key LIKE ?
+                    OR key LIKE ?
+                    OR key LIKE ?
+                    OR key LIKE ?
+                    OR key LIKE ?`,
+                `composerData:${id}`,
+                `bubbleId:${id}:%`,
+                `checkpointId:${id}:%`,
+                `messageRequestContext:${id}:%`,
+                `codeBlockDiff:${id}:%`,
+                `codeBlockPartialInlineDiffFates:${id}:%`
+              );
+              rowsRemoved += r1.changes;
+            }
+            if (hasHeaders) {
+              const r2 = db.run(
+                `DELETE FROM composerHeaders WHERE composerId = ?`,
+                id
+              );
+              rowsRemoved += r2.changes;
+            }
             deletedVscdbIds.push(id);
             deletedBySource["cursor-vscdb"] += 1;
             deletedKeys.push(makeSessionKey("cursor-vscdb", id));
@@ -2049,12 +2443,12 @@ export async function deleteCursorSessions(
       if (remainingIds.has(id)) continue; // Another backend still owns this session!
 
       for (const t of companions.transcriptsById.get(id) ?? []) {
-        if (
-          resolvedCursor &&
-          isWithinDir(t.dirPath, resolvedCursor) &&
-          fs.existsSync(t.dirPath)
-        ) {
-          copyIntoBackup(t.dirPath, resolvedCursor, "cursor-transcripts", backupPath);
+        const base =
+          t.originRoot === "grok" ? resolvedGrok : resolvedCursor;
+        const backupSub =
+          t.originRoot === "grok" ? "grok-transcripts" : "cursor-transcripts";
+        if (base && isWithinDir(t.dirPath, base) && fs.existsSync(t.dirPath)) {
+          copyIntoBackup(t.dirPath, base, backupSub, backupPath);
           fs.rmSync(t.dirPath, { recursive: true, force: true });
           filesRemoved += 1;
           bytesFreed += t.bytes;
@@ -2068,8 +2462,9 @@ export async function deleteCursorSessions(
           const inGrok = Boolean(resolvedGrok && isWithinDir(sp, resolvedGrok));
           if ((inApp || inGrok) && fs.existsSync(sp)) {
             const base = inApp ? resolvedApp : resolvedGrok;
+            const sub = inApp ? "cursor-stores" : "grok-stores";
             const sz = getDirectoryBytes(sp);
-            copyIntoBackup(sp, base, "cursor-stores", backupPath);
+            copyIntoBackup(sp, base, sub, backupPath);
             fs.rmSync(sp, { recursive: true, force: true });
             filesRemoved += 1;
             bytesFreed += sz;
@@ -2246,20 +2641,38 @@ export async function runCursorMaintenance(
     const liveIds = new Set(sessions.map((s) => s.id));
     const companions = indexCursorCompanions(dirs);
 
-    const targets: Array<{ path: string; base: string; bytes: number }> = [];
+    const targets: Array<{
+      path: string;
+      base: string;
+      subdir: string;
+      bytes: number;
+    }> = [];
     for (const [cid, list] of companions.transcriptsById.entries()) {
       if (!liveIds.has(cid)) {
         for (const t of list) {
-          targets.push({ path: t.dirPath, base: resolvedCursor, bytes: t.bytes });
+          const base =
+            t.originRoot === "grok" ? resolvedGrok : resolvedCursor;
+          if (!base) continue;
+          targets.push({
+            path: t.dirPath,
+            base,
+            subdir:
+              t.originRoot === "grok" ? "grok-orphans" : "cursor-orphans",
+            bytes: t.bytes,
+          });
         }
       }
     }
     for (const [cid, info] of companions.agentStoresById.entries()) {
       if (!liveIds.has(cid) && UUID_RE.test(cid)) {
         for (const sp of info.paths) {
+          const inApp = Boolean(resolvedApp && isWithinDir(sp, resolvedApp));
+          const base = inApp ? resolvedApp : resolvedGrok;
+          if (!base) continue;
           targets.push({
             path: sp,
-            base: isWithinDir(sp, resolvedApp) ? resolvedApp : resolvedGrok,
+            base,
+            subdir: inApp ? "cursor-app-orphans" : "grok-orphans",
             bytes: getDirectoryBytes(sp),
           });
         }
@@ -2284,7 +2697,7 @@ export async function runCursorMaintenance(
     let bytesFreed = 0;
     for (const t of targets) {
       if (!fs.existsSync(t.path)) continue;
-      copyIntoBackup(t.path, t.base, "cursor-orphans", backupPath);
+      copyIntoBackup(t.path, t.base, t.subdir, backupPath);
       fs.rmSync(t.path, { recursive: true, force: true });
       bytesFreed += t.bytes;
     }

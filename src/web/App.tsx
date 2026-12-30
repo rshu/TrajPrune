@@ -370,8 +370,7 @@ export function App() {
               prev.roleFilter === "guardian"
             ? "all"
             : prev.roleFilter,
-        archivedFilter:
-          next === "claude-code" || next === "pi" ? "all" : prev.archivedFilter,
+        archivedFilter: next === "pi" ? "all" : prev.archivedFilter,
       };
     });
   };

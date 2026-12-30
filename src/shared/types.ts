@@ -204,6 +204,7 @@ export interface ClaudeOverview {
   memoryBytes: number;
   fileHistoryBytes: number;
   sessionCount: number;
+  archivedCount: number;
   subagentFileCount: number;
   toolResultFileCount: number;
   orphanedSessionEnv: {

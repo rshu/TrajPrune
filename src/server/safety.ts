@@ -38,6 +38,82 @@ export function resolveDefaultClaudeDir(): string {
   return path.join(os.homedir(), ".claude");
 }
 
+export function resolveClaudeAppSupportBaseDir(): string {
+  if (process.platform === "darwin") {
+    return path.join(os.homedir(), "Library", "Application Support");
+  }
+  if (process.platform === "win32") {
+    return (
+      process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming")
+    );
+  }
+  const xdg = process.env.XDG_CONFIG_HOME;
+  if (xdg && xdg.trim().length > 0) {
+    return xdg.trim();
+  }
+  return path.join(os.homedir(), ".config");
+}
+
+export function resolveDefaultClaudeDesktopSessionsDir(): string {
+  const custom = process.env.CLAUDE_DESKTOP_SESSIONS_DIR;
+  if (custom && custom.trim().length > 0) {
+    return expandUserPath(custom);
+  }
+  return path.join(
+    resolveClaudeAppSupportBaseDir(),
+    "Claude",
+    "claude-code-sessions"
+  );
+}
+
+/**
+ * Discovers all Claude Desktop `claude-code-sessions` directories across
+ * standard and variant profiles (e.g., `Claude`, `Claude-3p`).
+ */
+export function resolveDefaultClaudeDesktopSessionsDirs(): Array<{
+  appFolderName: string;
+  rootDir: string;
+}> {
+  const custom = process.env.CLAUDE_DESKTOP_SESSIONS_DIR;
+  if (custom && custom.trim().length > 0) {
+    const resolved = expandUserPath(custom);
+    return [
+      {
+        appFolderName: path.basename(path.dirname(resolved)) || "Claude",
+        rootDir: resolved,
+      },
+    ];
+  }
+
+  const baseDir = resolveClaudeAppSupportBaseDir();
+  const found: Array<{ appFolderName: string; rootDir: string }> = [];
+  if (fs.existsSync(baseDir)) {
+    try {
+      for (const entry of fs.readdirSync(baseDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        if (!/^claude(?:$|-|_)/i.test(entry.name)) continue;
+        const sessionsDir = path.join(
+          baseDir,
+          entry.name,
+          "claude-code-sessions"
+        );
+        if (fs.existsSync(sessionsDir)) {
+          found.push({ appFolderName: entry.name, rootDir: sessionsDir });
+        }
+      }
+    } catch {
+      // ignore unreadable baseDir
+    }
+  }
+
+  found.sort((a, b) => {
+    if (a.appFolderName === "Claude" && b.appFolderName !== "Claude") return -1;
+    if (b.appFolderName === "Claude" && a.appFolderName !== "Claude") return 1;
+    return a.appFolderName.localeCompare(b.appFolderName);
+  });
+  return found;
+}
+
 export function resolveDefaultCodexDir(): string {
   const custom = process.env.CODEX_HOME;
   if (custom && custom.trim().length > 0) {
@@ -108,6 +184,12 @@ export function resolveDefaultPiDir(): string {
   return path.join(os.homedir(), ".pi", "agent");
 }
 
+const OPENCODE_DB_FILE_RE = /^opencode(?:-[a-zA-Z0-9._-]+)?\.db$/;
+
+export function isOpenCodeDbFilename(fileName: string): boolean {
+  return OPENCODE_DB_FILE_RE.test(fileName);
+}
+
 export function resolveDbPath(dataDir: string): string {
   const defaultDir = path.resolve(resolveDefaultDataDir());
   const targetDir = path.resolve(dataDir);
@@ -119,6 +201,51 @@ export function resolveDbPath(dataDir: string): string {
     return path.resolve(process.env.OPENCODE_DB.trim());
   }
   return path.join(targetDir, "opencode.db");
+}
+
+/**
+ * Discovers all OpenCode SQLite databases inside `dataDir`: the default
+ * `opencode.db` plus channel databases like `opencode-local.db` or
+ * `opencode-beta.db`. Respects an explicit `OPENCODE_DB` override when
+ * targeting the default OpenCode data directory.
+ */
+export function resolveOpenCodeDbPaths(dataDir: string): string[] {
+  const defaultDir = path.resolve(resolveDefaultDataDir());
+  const targetDir = path.resolve(dataDir);
+  if (
+    targetDir === defaultDir &&
+    process.env.OPENCODE_DB &&
+    process.env.OPENCODE_DB.trim().length > 0
+  ) {
+    return [path.resolve(process.env.OPENCODE_DB.trim())];
+  }
+
+  const found: string[] = [];
+  if (fs.existsSync(targetDir)) {
+    try {
+      for (const entry of fs.readdirSync(targetDir, { withFileTypes: true })) {
+        if (!entry.isFile()) continue;
+        if (!isOpenCodeDbFilename(entry.name)) continue;
+        found.push(path.join(targetDir, entry.name));
+      }
+    } catch {
+      // ignore unreadable dir
+    }
+  }
+
+  if (found.length === 0) {
+    return [path.join(targetDir, "opencode.db")];
+  }
+
+  // Keep primary `opencode.db` first, followed by sorted channel DBs
+  found.sort((a, b) => {
+    const ba = path.basename(a);
+    const bb = path.basename(b);
+    if (ba === "opencode.db" && bb !== "opencode.db") return -1;
+    if (bb === "opencode.db" && ba !== "opencode.db") return 1;
+    return ba.localeCompare(bb);
+  });
+  return found;
 }
 
 export function expandUserPath(input: string): string {

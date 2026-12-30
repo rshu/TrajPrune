@@ -18,6 +18,7 @@ import {
 import {
   deleteSessions,
   peekSession,
+  restoreAgentBackup,
   runMaintenance,
   scanWorkspace,
 } from "../src/server/scanner.js";
@@ -406,5 +407,160 @@ describe("Claude Code storage adapter", () => {
     });
     expect(delBad.deletedIds).toEqual([]);
     expect(delBad.warnings.length).toBe(2);
+  });
+
+  it("cross-references Claude Desktop claude-code-sessions metadata for archived sessions", async () => {
+    const claudeDir = await makeClaudeFixture();
+    const desktopDir = path.join(claudeDir, "claude-code-sessions", "org-1", "env-1");
+    fs.mkdirSync(desktopDir, { recursive: true });
+
+    const archivedAtMs = 1795600000000;
+    fs.writeFileSync(
+      path.join(desktopDir, "local_session_archived.json"),
+      JSON.stringify({
+        sessionId: "local_session_archived",
+        cliSessionId: SID_B,
+        priorCliSessionIds: [SID_C],
+        isArchived: true,
+        archivedAt: archivedAtMs,
+        lastActivityAt: archivedAtMs,
+        title: "Archived Desktop Code Session",
+      })
+    );
+    fs.writeFileSync(
+      path.join(desktopDir, "local_session_active.json"),
+      JSON.stringify({
+        sessionId: "local_session_active",
+        cliSessionId: SID_A,
+        isArchived: false,
+        lastActivityAt: 1795700000000,
+      })
+    );
+
+    const { overview, sessions } = scanClaudeCode(claudeDir);
+    expect(overview.archivedCount).toBe(2);
+
+    const sA = sessions.find((s) => s.id === SID_A)!;
+    const sB = sessions.find((s) => s.id === SID_B)!;
+    const sC = sessions.find((s) => s.id === SID_C)!;
+    expect(sA.timeArchived).toBeNull();
+    expect(sB.timeArchived).toBe(archivedAtMs);
+    expect(sC.timeArchived).toBe(archivedAtMs);
+
+    const peekB = await peekClaudeSession(claudeDir, SID_B);
+    expect(peekB?.summary.timeArchived).toBe(archivedAtMs);
+  });
+
+  it("scans, peeks, deletes, and restores standalone Claude Desktop local_*.json archived sessions and archived-sessions.idx", async () => {
+    const claudeDir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-desk-only-"));
+    tempDirs.push(claudeDir);
+    const envDir = path.join(
+      claudeDir,
+      "claude-code-sessions",
+      "org-3p",
+      "env-default"
+    );
+    fs.mkdirSync(envDir, { recursive: true });
+
+    const deskArchId = "local_8d70ae62-ee4b-422e-8404-0f166b9298a2";
+    const deskIdxOnlyId = "local_66f614f6-8e7f-494e-8c9b-dfefeb70a8a3";
+    const deskActiveId = "local_5c683465-3485-4227-937d-5334f4e78bf2";
+
+    fs.writeFileSync(
+      path.join(envDir, "archived-sessions.idx"),
+      JSON.stringify({ v: 1, archived: [deskArchId, deskIdxOnlyId] })
+    );
+    fs.writeFileSync(
+      path.join(envDir, `${deskArchId}.json`),
+      JSON.stringify({
+        sessionId: deskArchId,
+        cliSessionId: "ce5eca6f-88b0-48e2-975c-6dc525516679",
+        isArchived: true,
+        createdAt: 1797219242293,
+        lastActivityAt: 1797219444096,
+        model: "claude-opus-5-5",
+        title: "TodoList All/Open/Done filter",
+        cwd: "/Users/dev/projects/Todo02A",
+        postTurnSummary: {
+          status_category: "completed",
+          status_detail: "added status filter",
+        },
+      })
+    );
+    // Archived solely via archived-sessions.idx (isArchived omitted)
+    fs.writeFileSync(
+      path.join(envDir, `${deskIdxOnlyId}.json`),
+      JSON.stringify({
+        sessionId: deskIdxOnlyId,
+        cliSessionId: "0a64e18d-965c-4095-ad33-800cdecafde4",
+        createdAt: 1797218934833,
+        lastActivityAt: 1797219086077,
+        title: "To-do list search filter",
+        cwd: "/Users/dev/projects/Todo01A",
+      })
+    );
+    fs.writeFileSync(
+      path.join(envDir, `${deskActiveId}.json`),
+      JSON.stringify({
+        sessionId: deskActiveId,
+        cliSessionId: "5cb85e68-5c70-4b46-8820-6a61cb2af4d1",
+        isArchived: false,
+        createdAt: 1797220000000,
+        lastActivityAt: 1797220100000,
+        title: "Active Desktop session",
+        cwd: "/Users/dev/projects/active",
+      })
+    );
+
+    const scanned = scanClaudeCode(claudeDir);
+    expect(scanned.overview.exists).toBe(true);
+    expect(scanned.overview.sessionCount).toBe(3);
+    expect(scanned.overview.archivedCount).toBe(2);
+
+    const arch = scanned.sessions.find((s) => s.id === deskArchId)!;
+    expect(arch.title).toBe("TodoList All/Open/Done filter");
+    expect(arch.timeArchived).toBe(1797219444096);
+    expect(arch.directory).toBe("/Users/dev/projects/Todo02A");
+    expect(arch.model).toBe("claude-opus-5-5");
+
+    const idxOnly = scanned.sessions.find((s) => s.id === deskIdxOnlyId)!;
+    expect(idxOnly.timeArchived).toBe(1797219086077);
+
+    const active = scanned.sessions.find((s) => s.id === deskActiveId)!;
+    expect(active.timeArchived).toBeNull();
+
+    // Peek standalone Desktop session
+    const detail = await peekClaudeSession(claudeDir, deskArchId);
+    expect(detail).not.toBeNull();
+    expect(detail!.messages.length).toBe(1);
+    expect(detail!.messages[0].parts[0].text).toContain("added status filter");
+    expect(detail!.storagePaths.some((p) => p.endsWith("archived-sessions.idx"))).toBe(true);
+
+    // Delete standalone Desktop archived session: removes JSON + scrubs archived-sessions.idx + creates backup
+    const del = deleteClaudeSessions(claudeDir, [deskArchId], {
+      mode: "delete",
+      createBackup: true,
+    });
+    expect(del.deletedIds).toEqual([deskArchId]);
+    expect(del.backupPath).not.toBeNull();
+    expect(fs.existsSync(path.join(envDir, `${deskArchId}.json`))).toBe(false);
+
+    const idxAfter = JSON.parse(
+      fs.readFileSync(path.join(envDir, "archived-sessions.idx"), "utf8")
+    ) as { archived: string[] };
+    expect(idxAfter.archived).toEqual([deskIdxOnlyId]);
+
+    // Restore backup brings back both the deleted JSON and original archived-sessions.idx
+    const restored = await restoreAgentBackup(
+      claudeDir,
+      { agent: "claude-code", name: path.basename(del.backupPath!) },
+      claudeDir
+    );
+    expect(restored.filesRestored).toBeGreaterThanOrEqual(2);
+    expect(fs.existsSync(path.join(envDir, `${deskArchId}.json`))).toBe(true);
+
+    const afterRestore = scanClaudeCode(claudeDir);
+    expect(afterRestore.overview.sessionCount).toBe(3);
+    expect(afterRestore.overview.archivedCount).toBe(2);
   });
 });

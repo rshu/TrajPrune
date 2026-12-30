@@ -282,4 +282,39 @@ describe("Antigravity adapter", () => {
     expect(fs.existsSync(path.join(dir, "installation_id"))).toBe(true);
     expect(fs.existsSync(path.join(dir, "mcp", "servers.json"))).toBe(true);
   });
+
+  it("falls back to conversations_fts.archived when .pbtxt annotation is absent without false-positiving unarchived .pbtxt files", async () => {
+    const dir = await makeTempAgy();
+
+    // Remove the .pbtxt annotation for ARCHIVED_ID and mark archived=1 in conversations_fts
+    const archAnnPath = path.join(dir, "annotations", `${ARCHIVED_ID}.pbtxt`);
+    fs.unlinkSync(archAnnPath);
+
+    const sdbPath = path.join(dir, "conversation_summaries.db");
+    const db = await openSqlite(sdbPath, { readonly: false });
+    try {
+      db.run(
+        `UPDATE conversations_fts SET archived = 1 WHERE conversation_id = ?`,
+        ARCHIVED_ID
+      );
+      // Also insert a stale archived=1 FTS row for ROOT_ID whose annotations/<ROOT_ID>.pbtxt exists without archived:true
+      db.run(
+        `INSERT INTO conversations_fts (conversation_id, chunk_index, archived, title, workspace, user_body, agent_body)
+         VALUES (?, 0, 1, 'Root', '/Users/dev/projects/acme-web', 'q', 'a')`,
+        ROOT_ID
+      );
+    } finally {
+      db.close();
+    }
+
+    const scanned = await scanAntigravity(dir);
+    const archSess = scanned.sessions.find((s) => s.id === ARCHIVED_ID)!;
+    const rootSess = scanned.sessions.find((s) => s.id === ROOT_ID)!;
+
+    // Missing .pbtxt falls back to conversations_fts.archived = 1
+    expect(archSess.timeArchived).not.toBeNull();
+    // Existing .pbtxt without archived:true wins over stale FTS flag
+    expect(rootSess.timeArchived).toBeNull();
+    expect(scanned.overview.archivedCount).toBe(1);
+  });
 });

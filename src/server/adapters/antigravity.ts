@@ -26,7 +26,7 @@ import {
   listBackups,
   vacuumDatabase,
 } from "../safety.js";
-import { listTables, openSqlite } from "../sqlite-driver.js";
+import { getTableColumns, listTables, openSqlite } from "../sqlite-driver.js";
 
 const MAX_PEEK_MESSAGES = 250;
 const UUID_RE =
@@ -423,6 +423,7 @@ export async function scanAntigravity(agyDir: string): Promise<{
   const runningProcesses = detectRunningAntigravity();
   const summariesById = new Map<string, SummaryRow>();
   const parentFromTable = new Map<string, string>();
+  const archivedFromFts = new Set<string>();
   let summariesDbBytes = 0;
   let summariesDbFreelistBytes = 0;
 
@@ -456,6 +457,23 @@ export async function scanAntigravity(agyDir: string): Promise<{
             if (p.conversation_id && p.parent_id) {
               parentFromTable.set(p.conversation_id, p.parent_id);
             }
+          }
+        }
+        if (tables.has("conversations_fts")) {
+          try {
+            const ftsCols = getTableColumns(db, "conversations_fts");
+            if (ftsCols.has("conversation_id") && ftsCols.has("archived")) {
+              const ftsRows = db.all<{ conversation_id: string }>(
+                `SELECT DISTINCT conversation_id FROM conversations_fts WHERE archived = 1`
+              );
+              for (const r of ftsRows) {
+                if (r.conversation_id && isSafeSessionId(r.conversation_id)) {
+                  archivedFromFts.add(r.conversation_id);
+                }
+              }
+            }
+          } catch {
+            // ignore FTS5 query errors on custom tokenizers or partial tables
           }
         }
       } finally {
@@ -518,7 +536,8 @@ export async function scanAntigravity(agyDir: string): Promise<{
     if (isSubagent) subagentCount += 1;
     else rootSessionCount += 1;
 
-    const isArchived = Boolean(ann?.archived);
+    // Prefer annotations/<id>.pbtxt when present; fall back to conversations_fts.archived when .pbtxt is absent
+    const isArchived = ann ? Boolean(ann.archived) : archivedFromFts.has(id);
     if (isArchived) archivedCount += 1;
 
     // Parse workspace_uris JSON array

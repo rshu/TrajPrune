@@ -22,6 +22,8 @@ import {
   getDirectoryBytes,
   getFileSizeSafe,
   listBackups,
+  resolveDefaultClaudeDesktopSessionsDirs,
+  resolveDefaultClaudeDir,
 } from "../safety.js";
 import { normalizeEpochMs, safeJsonParse } from "../sqlite-driver.js";
 
@@ -41,6 +43,36 @@ interface ClaudeIndexEntry {
   gitBranch?: string;
   projectPath?: string;
   isSidechain?: boolean;
+  isArchived?: boolean;
+  archived?: boolean;
+  archivedAt?: number | string;
+}
+
+interface ClaudeDesktopSessionRecord {
+  sessionId: string;
+  cliSessionId: string | null;
+  cliSessionIds: string[];
+  isArchived: boolean;
+  archivedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  title: string | null;
+  cwd: string | null;
+  model: string | null;
+  postTurnSummary: string | null;
+  filePath: string;
+  fileBytes: number;
+  indexPath: string | null;
+  inArchivedIdx: boolean;
+  appFolderName: string;
+  rootDir: string;
+  isColocated: boolean;
+}
+
+interface ClaudeDesktopDiscovery {
+  records: ClaudeDesktopSessionRecord[];
+  byCliId: Map<string, ClaudeDesktopSessionRecord[]>;
+  bySessionId: Map<string, ClaudeDesktopSessionRecord>;
 }
 
 interface DiscoveredClaudeSession {
@@ -532,12 +564,325 @@ function readCustomTitle(sessionSubdir: string): string | null {
   }
 }
 
+function readArchivedSessionsIdx(idxPath: string): Set<string> {
+  const archived = new Set<string>();
+  if (!fs.existsSync(idxPath)) return archived;
+  try {
+    const parsed = safeJsonParse<{ archived?: unknown[] }>(
+      fs.readFileSync(idxPath, "utf8")
+    );
+    if (Array.isArray(parsed?.archived)) {
+      for (const id of parsed.archived) {
+        if (typeof id === "string" && id.trim()) {
+          archived.add(id.trim());
+        }
+      }
+    }
+  } catch {
+    // ignore malformed index
+  }
+  return archived;
+}
+
+function discoverClaudeDesktopSessions(
+  claudeDir: string,
+  explicitDesktopSessionsDir?: string | null
+): ClaudeDesktopDiscovery {
+  const records: ClaudeDesktopSessionRecord[] = [];
+  const byCliId = new Map<string, ClaudeDesktopSessionRecord[]>();
+  const bySessionId = new Map<string, ClaudeDesktopSessionRecord>();
+  const resolvedClaudeDir = path.resolve(claudeDir);
+
+  const candidateRoots: Array<{
+    appFolderName: string;
+    rootDir: string;
+    isColocated: boolean;
+  }> = [];
+
+  if (
+    explicitDesktopSessionsDir &&
+    explicitDesktopSessionsDir.trim().length > 0
+  ) {
+    const resolved = path.resolve(explicitDesktopSessionsDir);
+    candidateRoots.push({
+      appFolderName: path.basename(path.dirname(resolved)) || "Claude",
+      rootDir: resolved,
+      isColocated: false,
+    });
+  } else {
+    // Support colocated `claude-code-sessions/` inside `claudeDir` (for fixtures/tests)
+    candidateRoots.push({
+      appFolderName: "Claude",
+      rootDir: path.join(resolvedClaudeDir, "claude-code-sessions"),
+      isColocated: true,
+    });
+    // Cross-reference all host Claude Desktop profiles (Claude, Claude-3p, etc.)
+    // only when scanning the default ~/.claude directory so isolated fixtures stay clean
+    if (resolvedClaudeDir === path.resolve(resolveDefaultClaudeDir())) {
+      for (const item of resolveDefaultClaudeDesktopSessionsDirs()) {
+        candidateRoots.push({
+          appFolderName: item.appFolderName,
+          rootDir: item.rootDir,
+          isColocated: false,
+        });
+      }
+    }
+  }
+
+  const SKIP_JSON_NAMES = new Set([
+    "scheduled-tasks.json",
+    "account-plugins-sent.json",
+    "mod-commands.json",
+    "manifest.json",
+  ]);
+
+  const seenRoots = new Set<string>();
+  for (const cand of candidateRoots) {
+    const resolvedRoot = path.resolve(cand.rootDir);
+    if (seenRoots.has(resolvedRoot) || !fs.existsSync(resolvedRoot)) continue;
+    seenRoots.add(resolvedRoot);
+
+    const stack = [resolvedRoot];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      const entries = safeReadDir(cur);
+      const idxPath = path.join(cur, "archived-sessions.idx");
+      const hasIdx = fs.existsSync(idxPath);
+      const archivedInDir = hasIdx
+        ? readArchivedSessionsIdx(idxPath)
+        : new Set<string>();
+
+      for (const entry of entries) {
+        const full = path.join(cur, entry.name);
+        if (entry.isDirectory()) {
+          stack.push(full);
+          continue;
+        }
+        if (
+          !entry.isFile() ||
+          !entry.name.endsWith(".json") ||
+          SKIP_JSON_NAMES.has(entry.name) ||
+          entry.name.endsWith(".profile-origin.json")
+        ) {
+          continue;
+        }
+        const st = safeStat(full);
+        if (!st || st.size > 8 * 1024 * 1024) continue;
+
+        let obj: Record<string, unknown> | null = null;
+        try {
+          obj = safeJsonParse<Record<string, unknown>>(
+            fs.readFileSync(full, "utf8")
+          );
+        } catch {
+          continue;
+        }
+        if (!obj) continue;
+
+        const rawSessionId =
+          typeof obj.sessionId === "string" && obj.sessionId.trim()
+            ? obj.sessionId.trim()
+            : entry.name.startsWith("local_")
+            ? entry.name.slice(0, -5)
+            : "";
+        if (!rawSessionId || !isSafeSessionId(rawSessionId)) continue;
+
+        const primaryCliId =
+          typeof obj.cliSessionId === "string" && obj.cliSessionId.trim()
+            ? obj.cliSessionId.trim()
+            : null;
+        const cliIds = new Set<string>();
+        if (primaryCliId) cliIds.add(primaryCliId);
+        if (
+          typeof obj.lastAssistantCliSessionId === "string" &&
+          obj.lastAssistantCliSessionId.trim()
+        ) {
+          cliIds.add(obj.lastAssistantCliSessionId.trim());
+        }
+        if (Array.isArray(obj.priorCliSessionIds)) {
+          for (const prevId of obj.priorCliSessionIds) {
+            if (typeof prevId === "string" && prevId.trim()) {
+              cliIds.add(prevId.trim());
+            }
+          }
+        }
+        // Only treat files that look like actual Claude Desktop Code sessions
+        if (
+          !entry.name.startsWith("local_") &&
+          cliIds.size === 0 &&
+          typeof obj.isArchived !== "boolean"
+        ) {
+          continue;
+        }
+
+        const archivedAtRaw = normalizeEpochMs(obj.archivedAt, 0);
+        const archivedAt = archivedAtRaw > 0 ? archivedAtRaw : null;
+        const inArchivedIdx = archivedInDir.has(rawSessionId);
+        const isArchived =
+          obj.isArchived === true ||
+          obj.archived === true ||
+          archivedAt !== null ||
+          inArchivedIdx;
+        const createdAt = normalizeEpochMs(
+          obj.createdAt,
+          Math.round(st.birthtimeMs || st.mtimeMs)
+        );
+        const updatedAt = Math.max(
+          createdAt,
+          normalizeEpochMs(
+            obj.lastActivityAt ?? obj.updatedAt ?? obj.createdAt,
+            Math.round(st.mtimeMs)
+          )
+        );
+        const title =
+          typeof obj.title === "string" && obj.title.trim()
+            ? obj.title.trim()
+            : null;
+        const cwd =
+          (typeof obj.cwd === "string" && obj.cwd.trim()
+            ? obj.cwd.trim()
+            : null) ??
+          (typeof obj.originCwd === "string" && obj.originCwd.trim()
+            ? obj.originCwd.trim()
+            : null);
+        const model =
+          typeof obj.model === "string" && obj.model.trim()
+            ? obj.model.trim()
+            : null;
+
+        let postTurnSummary: string | null = null;
+        if (obj.postTurnSummary && typeof obj.postTurnSummary === "object") {
+          const pts = obj.postTurnSummary as Record<string, unknown>;
+          const parts = [
+            typeof pts.status_category === "string" ? pts.status_category : "",
+            typeof pts.status_detail === "string" ? pts.status_detail : "",
+            typeof pts.summary === "string" ? pts.summary : "",
+          ].filter(Boolean);
+          if (parts.length > 0) postTurnSummary = parts.join(" — ");
+        }
+
+        const rec: ClaudeDesktopSessionRecord = {
+          sessionId: rawSessionId,
+          cliSessionId: primaryCliId,
+          cliSessionIds: Array.from(cliIds),
+          isArchived,
+          archivedAt,
+          createdAt,
+          updatedAt,
+          title,
+          cwd,
+          model,
+          postTurnSummary,
+          filePath: full,
+          fileBytes: st.size,
+          indexPath: hasIdx ? idxPath : null,
+          inArchivedIdx,
+          appFolderName: cand.appFolderName,
+          rootDir: resolvedRoot,
+          isColocated: cand.isColocated,
+        };
+
+        const existingBySid = bySessionId.get(rawSessionId);
+        if (!existingBySid || rec.updatedAt >= existingBySid.updatedAt) {
+          bySessionId.set(rawSessionId, rec);
+        }
+        records.push(rec);
+
+        for (const cid of cliIds) {
+          const list = byCliId.get(cid) ?? [];
+          list.push(rec);
+          byCliId.set(cid, list);
+        }
+      }
+    }
+  }
+
+  return {
+    records: Array.from(bySessionId.values()),
+    byCliId,
+    bySessionId,
+  };
+}
+
+function pickBestDesktopRecord(
+  list: ClaudeDesktopSessionRecord[] | undefined
+): ClaudeDesktopSessionRecord | undefined {
+  if (!list || list.length === 0) return undefined;
+  let best = list[0];
+  for (let i = 1; i < list.length; i += 1) {
+    if (list[i].updatedAt >= best.updatedAt) best = list[i];
+  }
+  return best;
+}
+
+function buildDesktopOnlyClaudeSummary(
+  rec: ClaudeDesktopSessionRecord,
+  activeSessionIds: Set<string>
+): SessionSummary {
+  const originator =
+    rec.isColocated || rec.appFolderName === "Claude"
+      ? "claude-desktop"
+      : `claude-desktop (${rec.appFolderName})`;
+  const isActive =
+    activeSessionIds.has(rec.sessionId) ||
+    rec.cliSessionIds.some((cid) => activeSessionIds.has(cid));
+  return {
+    key: makeSessionKey("claude-jsonl", rec.sessionId),
+    id: rec.sessionId,
+    agent: "claude-code",
+    source: "claude-jsonl",
+    title: rec.title || rec.sessionId,
+    slug: null,
+    projectId: rec.cwd || rec.appFolderName,
+    directory: rec.cwd,
+    gitBranch: null,
+    parentId: null,
+    parentKey: null,
+    childKeys: [],
+    isSubagent: false,
+    originator,
+    isActive,
+    version: null,
+    model: rec.model,
+    timeCreated: rec.createdAt,
+    timeUpdated: rec.updatedAt,
+    timeArchived: rec.isArchived ? rec.archivedAt ?? rec.updatedAt : null,
+    messageCount: rec.postTurnSummary ? 1 : 0,
+    partCount: 0,
+    eventCount: 0,
+    subagentFileCount: 0,
+    toolResultFileCount: 0,
+    bloatBytes: 0,
+    hasDiff: false,
+    bytes: {
+      session: rec.fileBytes,
+      messages: rec.fileBytes,
+      parts: 0,
+      events: 0,
+      diffs: 0,
+      subagents: 0,
+      toolResults: 0,
+      workflows: 0,
+      fileHistory: 0,
+      total: rec.fileBytes,
+    },
+    cost: null,
+    tokensInput: null,
+    tokensOutput: null,
+    tokensReasoning: null,
+    duplicateInSources: [],
+    isMigratedLegacy: false,
+  };
+}
+
 function buildClaudeSessionSummary(
   claudeDir: string,
   item: DiscoveredClaudeSession,
   indexEntry: ClaudeIndexEntry | undefined,
-  activeSessionIds: Set<string>
+  activeSessionIds: Set<string>,
+  desktopRecords?: ClaudeDesktopSessionRecord[]
 ): SessionSummary {
+  const desktopMeta = pickBestDesktopRecord(desktopRecords);
   const meta = inspectClaudeJsonlMeta(item.jsonlPath, item.jsonlSize);
   const sessionSubdir = path.join(item.projectDirPath, item.id);
   const customTitle = readCustomTitle(sessionSubdir);
@@ -577,7 +922,12 @@ function buildClaudeSessionSummary(
   const fileHistoryDir = path.join(claudeDir, "file-history", item.id);
   const fileHistoryBytes = getDirectoryBytes(fileHistoryDir);
 
-  const mainBytes = item.jsonlSize + siblingBytes + extraSubdirBytes;
+  const desktopMetaBytes = (desktopRecords ?? []).reduce(
+    (sum, r) => sum + r.fileBytes,
+    0
+  );
+  const mainBytes =
+    item.jsonlSize + siblingBytes + extraSubdirBytes + desktopMetaBytes;
   const bloatBytes = subagentsBytes + toolResultsInfo.bytes + workflowsInfo.bytes;
   const totalBytes = mainBytes + bloatBytes + fileHistoryBytes;
 
@@ -586,6 +936,7 @@ function buildClaudeSessionSummary(
     meta.aiTitle ||
     (indexEntry?.summary && indexEntry.summary.trim()) ||
     meta.summary ||
+    desktopMeta?.title ||
     cleanPromptPreview(indexEntry?.firstPrompt ?? null) ||
     meta.firstPrompt ||
     cleanPromptPreview(meta.lastPrompt) ||
@@ -613,6 +964,25 @@ function buildClaudeSessionSummary(
       ? indexEntry.messageCount
       : meta.messageCount;
 
+  const indexArchivedAt = indexEntry?.archivedAt
+    ? normalizeEpochMs(indexEntry.archivedAt, 0) || null
+    : null;
+  const anyDesktopArchived = Boolean(
+    desktopRecords?.some((r) => r.isArchived)
+  );
+  const isArchived =
+    indexEntry?.isArchived === true ||
+    indexEntry?.archived === true ||
+    indexArchivedAt !== null ||
+    anyDesktopArchived;
+  const timeArchived = isArchived
+    ? indexArchivedAt ??
+      desktopMeta?.archivedAt ??
+      (desktopMeta?.updatedAt && desktopMeta.updatedAt > 0
+        ? desktopMeta.updatedAt
+        : timeUpdated)
+    : null;
+
   return {
     key: makeSessionKey("claude-jsonl", item.id),
     id: item.id,
@@ -632,7 +1002,7 @@ function buildClaudeSessionSummary(
     model: meta.model,
     timeCreated,
     timeUpdated,
-    timeArchived: null,
+    timeArchived,
     messageCount,
     partCount: 0,
     eventCount: 0,
@@ -688,13 +1058,21 @@ function scanHistoryJsonlOrphans(
   return { count: orphaned, totalLines, fileBytes: st.size };
 }
 
-export function scanClaudeCode(claudeDir: string): {
+export function scanClaudeCode(
+  claudeDir: string,
+  opts?: { desktopSessionsDir?: string | null }
+): {
   overview: ClaudeOverview;
   sessions: SessionSummary[];
 } {
   const resolvedDir = path.resolve(claudeDir);
-  const exists = fs.existsSync(resolvedDir);
-  const { activeSessionIds, runningProcesses } = exists
+  const dirExists = fs.existsSync(resolvedDir);
+  const desktop = discoverClaudeDesktopSessions(
+    resolvedDir,
+    opts?.desktopSessionsDir
+  );
+  const exists = dirExists || desktop.records.length > 0;
+  const { activeSessionIds, runningProcesses } = dirExists
     ? detectRunningClaude(resolvedDir)
     : { activeSessionIds: new Set<string>(), runningProcesses: [] };
 
@@ -711,6 +1089,7 @@ export function scanClaudeCode(claudeDir: string): {
         memoryBytes: 0,
         fileHistoryBytes: 0,
         sessionCount: 0,
+        archivedCount: 0,
         subagentFileCount: 0,
         toolResultFileCount: 0,
         orphanedSessionEnv: { count: 0, bytes: 0 },
@@ -725,10 +1104,13 @@ export function scanClaudeCode(claudeDir: string): {
     };
   }
 
-  const { sessions: discovered, memoryBytes } = discoverClaudeSessions(resolvedDir);
+  const { sessions: discovered, memoryBytes } = dirExists
+    ? discoverClaudeSessions(resolvedDir)
+    : { sessions: [], memoryBytes: 0 };
   const indexCache = new Map<string, Map<string, ClaudeIndexEntry>>();
   const sessions: SessionSummary[] = [];
   const liveSessionIds = new Set<string>();
+  const matchedDesktopSessionIds = new Set<string>();
 
   let mainJsonlBytes = 0;
   let subagentsBytes = 0;
@@ -736,6 +1118,7 @@ export function scanClaudeCode(claudeDir: string): {
   let workflowsBytes = 0;
   let subagentFileCount = 0;
   let toolResultFileCount = 0;
+  let archivedCount = 0;
 
   for (const item of discovered) {
     liveSessionIds.add(item.id);
@@ -744,19 +1127,38 @@ export function scanClaudeCode(claudeDir: string): {
       idxMap = loadSessionsIndex(item.projectDirPath);
       indexCache.set(item.projectDirPath, idxMap);
     }
+    const linkedDesktop = desktop.byCliId.get(item.id);
+    if (linkedDesktop) {
+      for (const rec of linkedDesktop) {
+        matchedDesktopSessionIds.add(rec.sessionId);
+      }
+    }
     const summary = buildClaudeSessionSummary(
       resolvedDir,
       item,
       idxMap.get(item.id),
-      activeSessionIds
+      activeSessionIds,
+      linkedDesktop
     );
     sessions.push(summary);
+    if (summary.timeArchived !== null) archivedCount += 1;
     mainJsonlBytes += summary.bytes.messages;
     subagentsBytes += summary.bytes.subagents ?? 0;
     toolResultsBytes += summary.bytes.toolResults ?? 0;
     workflowsBytes += summary.bytes.workflows ?? 0;
     subagentFileCount += summary.subagentFileCount ?? 0;
     toolResultFileCount += summary.toolResultFileCount ?? 0;
+  }
+
+  // Emit standalone Claude Desktop Code sessions whose CLI .jsonl transcript is no longer on disk
+  for (const rec of desktop.records) {
+    if (matchedDesktopSessionIds.has(rec.sessionId)) continue;
+    const summary = buildDesktopOnlyClaudeSummary(rec, activeSessionIds);
+    sessions.push(summary);
+    liveSessionIds.add(rec.sessionId);
+    for (const cid of rec.cliSessionIds) liveSessionIds.add(cid);
+    if (summary.timeArchived !== null) archivedCount += 1;
+    mainJsonlBytes += summary.bytes.messages;
   }
 
   // Orphan audit: session-env/
@@ -812,6 +1214,7 @@ export function scanClaudeCode(claudeDir: string): {
       memoryBytes,
       fileHistoryBytes: totalFileHistoryBytes,
       sessionCount: sessions.length,
+      archivedCount,
       subagentFileCount,
       toolResultFileCount,
       orphanedSessionEnv: { count: orphanedEnvCount, bytes: orphanedEnvBytes },
@@ -989,19 +1392,123 @@ function normalizeClaudeContentBlocks(
 
 export async function peekClaudeSession(
   claudeDir: string,
-  sessionId: string
+  sessionId: string,
+  opts?: { desktopSessionsDir?: string | null }
 ): Promise<SessionDetail | null> {
+  if (!isSafeSessionId(sessionId)) return null;
   const resolvedDir = path.resolve(claudeDir);
+  const { activeSessionIds } = fs.existsSync(resolvedDir)
+    ? detectRunningClaude(resolvedDir)
+    : { activeSessionIds: new Set<string>() };
+  const desktop = discoverClaudeDesktopSessions(
+    resolvedDir,
+    opts?.desktopSessionsDir
+  );
   const found = findClaudeSessionById(resolvedDir, sessionId);
-  if (!found) return null;
 
-  const { activeSessionIds } = detectRunningClaude(resolvedDir);
+  if (!found) {
+    const rec = desktop.bySessionId.get(sessionId);
+    if (!rec) return null;
+    const summary = buildDesktopOnlyClaudeSummary(rec, activeSessionIds);
+    const messages: PeekMessage[] = [];
+    let rawSession: Record<string, unknown> = {
+      sessionId: rec.sessionId,
+      cliSessionId: rec.cliSessionId,
+      appFolderName: rec.appFolderName,
+      isArchived: rec.isArchived,
+      inArchivedIdx: rec.inArchivedIdx,
+      cwd: rec.cwd,
+      model: rec.model,
+      filePath: rec.filePath,
+    };
+    try {
+      const parsed = safeJsonParse<Record<string, unknown>>(
+        fs.readFileSync(rec.filePath, "utf8")
+      );
+      if (parsed) {
+        const compact: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          if (
+            (k === "promptAppendSnapshot" || k === "remoteMcpServersConfig") &&
+            JSON.stringify(v).length > 4096
+          ) {
+            compact[k] = `[omitted large field]`;
+          } else {
+            compact[k] = v;
+          }
+        }
+        rawSession = compact;
+      }
+    } catch {
+      // keep fallback rawSession
+    }
+
+    const summaryLines = [
+      rec.postTurnSummary
+        ? `Post-turn summary: ${rec.postTurnSummary}`
+        : null,
+      `Claude Desktop session record (${rec.appFolderName}) — the CLI JSONL transcript (${
+        rec.cliSessionId ?? "unknown"
+      }) is no longer present in ~/.claude/projects/, but this Desktop metadata record remains on disk.`,
+    ].filter((x): x is string => Boolean(x));
+
+    messages.push({
+      id: `${rec.sessionId}:summary`,
+      role: "system",
+      seq: 1,
+      timeCreated: rec.updatedAt,
+      model: rec.model,
+      parts: [
+        {
+          id: `${rec.sessionId}:summary:0`,
+          type: "text",
+          text: summaryLines.join("\n\n"),
+          raw: { postTurnSummary: rec.postTurnSummary },
+        },
+      ],
+      raw: rawSession,
+    });
+
+    const storagePaths: string[] = [rec.filePath];
+    if (rec.indexPath && rec.inArchivedIdx) {
+      storagePaths.push(rec.indexPath);
+    }
+
+    return {
+      summary,
+      messages,
+      messagesTruncated: false,
+      diffs: [],
+      eventBreakdown: [
+        {
+          type: `Claude Desktop record (${rec.appFolderName})`,
+          count: 1,
+          bytes: rec.fileBytes,
+        },
+      ],
+      sampleEvents: [
+        {
+          seq: 1,
+          type: path.basename(rec.filePath),
+          timeCreated: rec.updatedAt,
+          preview: `${(rec.fileBytes / 1024).toFixed(1)} KB Desktop session metadata${
+            rec.isArchived ? " (archived)" : ""
+          }`,
+        },
+      ],
+      storagePaths,
+      rawSession,
+    };
+  }
+
+  const linkedDesktop = desktop.byCliId.get(sessionId);
   const idxMap = loadSessionsIndex(found.projectDirPath);
   const summary = buildClaudeSessionSummary(
     resolvedDir,
     found,
     idxMap.get(sessionId),
-    activeSessionIds
+    activeSessionIds,
+    linkedDesktop
   );
 
   const messages: PeekMessage[] = [];
@@ -1174,6 +1681,11 @@ export async function peekClaudeSession(
   if (fs.existsSync(fhDir)) storagePaths.push(fhDir);
   const envDir = path.join(resolvedDir, "session-env", sessionId);
   if (fs.existsSync(envDir)) storagePaths.push(envDir);
+  if (linkedDesktop) {
+    for (const rec of linkedDesktop) {
+      if (fs.existsSync(rec.filePath)) storagePaths.push(rec.filePath);
+    }
+  }
 
   return {
     summary,
@@ -1301,6 +1813,61 @@ function filterHistoryJsonl(
   return { removedLines, bytesBefore: before, bytesAfter: after };
 }
 
+function copyDesktopIntoBackup(
+  srcPath: string,
+  rec: ClaudeDesktopSessionRecord,
+  claudeDir: string,
+  backupDir: string | null
+): void {
+  if (!backupDir || !fs.existsSync(srcPath)) return;
+  if (rec.isColocated) {
+    copyIntoBackup(srcPath, claudeDir, backupDir);
+    return;
+  }
+  const rel = path.relative(rec.rootDir, srcPath);
+  const safeApp = rec.appFolderName.replace(/[^a-zA-Z0-9._-]/g, "_") || "Claude";
+  const dest = path.join(
+    backupDir,
+    "claude-desktop",
+    safeApp,
+    "claude-code-sessions",
+    rel
+  );
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.cpSync(srcPath, dest, { recursive: true });
+}
+
+function scrubArchivedSessionsIdx(
+  idxPath: string,
+  removedSessionIds: Set<string>,
+  rec: ClaudeDesktopSessionRecord,
+  claudeDir: string,
+  backupDir: string | null
+): void {
+  if (!idxPath || !fs.existsSync(idxPath) || removedSessionIds.size === 0) return;
+  try {
+    const parsed = safeJsonParse<Record<string, unknown>>(
+      fs.readFileSync(idxPath, "utf8")
+    );
+    if (!parsed || !Array.isArray(parsed.archived)) return;
+    const beforeLen = parsed.archived.length;
+    const filtered = parsed.archived.filter(
+      (id) => typeof id !== "string" || !removedSessionIds.has(id)
+    );
+    if (filtered.length === beforeLen) return;
+    copyDesktopIntoBackup(idxPath, rec, claudeDir, backupDir);
+    const tmpPath = `${idxPath}.tmp-${process.pid}-${Date.now()}`;
+    fs.writeFileSync(
+      tmpPath,
+      JSON.stringify({ ...parsed, archived: filtered }),
+      "utf8"
+    );
+    fs.renameSync(tmpPath, idxPath);
+  } catch {
+    // non-fatal
+  }
+}
+
 export function deleteClaudeSessions(
   claudeDir: string,
   sessionIds: string[],
@@ -1309,6 +1876,7 @@ export function deleteClaudeSessions(
     createBackup?: boolean;
     cleanHistoryJsonl?: boolean;
     forceWhileRunning?: boolean;
+    desktopSessionsDir?: string | null;
   } = {}
 ): {
   deletedIds: string[];
@@ -1321,7 +1889,7 @@ export function deleteClaudeSessions(
   const mode: DeleteMode = opts.mode ?? "delete";
   const warnings: string[] = [];
 
-  if (sessionIds.length === 0 || !fs.existsSync(resolvedDir)) {
+  if (sessionIds.length === 0) {
     return {
       deletedIds: [],
       filesRemoved: 0,
@@ -1331,8 +1899,30 @@ export function deleteClaudeSessions(
     };
   }
 
-  const { activeSessionIds } = detectRunningClaude(resolvedDir);
-  const blockedIds = sessionIds.filter((id) => activeSessionIds.has(id));
+  const desktop = discoverClaudeDesktopSessions(
+    resolvedDir,
+    opts.desktopSessionsDir
+  );
+  if (!fs.existsSync(resolvedDir) && desktop.records.length === 0) {
+    return {
+      deletedIds: [],
+      filesRemoved: 0,
+      bytesFreed: 0,
+      backupPath: null,
+      warnings,
+    };
+  }
+
+  const { activeSessionIds } = fs.existsSync(resolvedDir)
+    ? detectRunningClaude(resolvedDir)
+    : { activeSessionIds: new Set<string>() };
+  const blockedIds = sessionIds.filter((id) => {
+    if (activeSessionIds.has(id)) return true;
+    const rec = desktop.bySessionId.get(id);
+    return Boolean(
+      rec && rec.cliSessionIds.some((cid) => activeSessionIds.has(cid))
+    );
+  });
   if (blockedIds.length > 0 && !opts.forceWhileRunning) {
     throw new Error(
       `Cannot ${mode === "prune_bloat" ? "prune" : "delete"} active Claude Code session${
@@ -1353,6 +1943,30 @@ export function deleteClaudeSessions(
   let filesRemoved = 0;
   let bytesFreed = 0;
   const touchedProjectDirs = new Map<string, Set<string>>();
+  const touchedArchivedIdx = new Map<
+    string,
+    { ids: Set<string>; rec: ClaudeDesktopSessionRecord }
+  >();
+  const removedDesktopPaths = new Set<string>();
+
+  const removeDesktopRecord = (rec: ClaudeDesktopSessionRecord) => {
+    if (removedDesktopPaths.has(rec.filePath)) return false;
+    if (!fs.existsSync(rec.filePath)) return false;
+    copyDesktopIntoBackup(rec.filePath, rec, resolvedDir, backupPath);
+    const res = removeTarget(rec.filePath);
+    filesRemoved += res.files;
+    bytesFreed += res.bytes;
+    removedDesktopPaths.add(rec.filePath);
+    if (rec.indexPath) {
+      const entry = touchedArchivedIdx.get(rec.indexPath) ?? {
+        ids: new Set<string>(),
+        rec,
+      };
+      entry.ids.add(rec.sessionId);
+      touchedArchivedIdx.set(rec.indexPath, entry);
+    }
+    return true;
+  };
 
   for (const id of Array.from(new Set(sessionIds))) {
     if (!isSafeSessionId(id)) {
@@ -1361,7 +1975,18 @@ export function deleteClaudeSessions(
     }
     const found = findClaudeSessionById(resolvedDir, id);
     if (!found) {
-      warnings.push(`Claude session not found: ${id}`);
+      const desktopRec = desktop.bySessionId.get(id);
+      if (!desktopRec) {
+        warnings.push(`Claude session not found: ${id}`);
+        continue;
+      }
+      if (mode === "prune_bloat") {
+        warnings.push(`No subagent/tool-result bloat found for ${id}`);
+        continue;
+      }
+      if (removeDesktopRecord(desktopRec)) {
+        deletedIds.push(id);
+      }
       continue;
     }
 
@@ -1434,6 +2059,16 @@ export function deleteClaudeSessions(
       bytesFreed += res.bytes;
     }
 
+    // Also remove linked Claude Desktop local_*.json record so deleted sessions don't stay stuck in Desktop UI
+    const linkedDesktop = desktop.byCliId.get(id);
+    if (linkedDesktop) {
+      for (const rec of linkedDesktop) {
+        if (rec.cliSessionId === id) {
+          removeDesktopRecord(rec);
+        }
+      }
+    }
+
     deletedIds.push(id);
     const set = touchedProjectDirs.get(found.projectDirPath) ?? new Set<string>();
     set.add(id);
@@ -1441,6 +2076,9 @@ export function deleteClaudeSessions(
   }
 
   if (mode === "delete" && deletedIds.length > 0) {
+    for (const [idxPath, { ids, rec }] of touchedArchivedIdx.entries()) {
+      scrubArchivedSessionsIdx(idxPath, ids, rec, resolvedDir, backupPath);
+    }
     // Update sessions-index.json if present & remove strictly empty project folders (NEVER touching memory/)
     for (const [projPath, removedSet] of touchedProjectDirs.entries()) {
       updateSessionsIndexAfterDelete(projPath, removedSet, resolvedDir, backupPath);

@@ -220,4 +220,168 @@ describe("Cursor / Grok Build adapter (Grok Build + Cursor IDE + Cursor CLI)", (
     // Live sessions (2 grok + 2 non-empty IDE + 1 CLI = 5) remain untouched!
     expect(after.overview.sessionCount).toBe(5);
   });
+
+  it("scans, peeks, and deletes Cursor composerHeaders archived sessions and workspaceStorage archive flags", async () => {
+    const dirs = makeTempDirs();
+    const globalDir = path.join(dirs.cursorAppDir, "User", "globalStorage");
+    const wsHashDir = path.join(dirs.cursorAppDir, "User", "workspaceStorage", "ws_hash_01");
+    fs.mkdirSync(globalDir, { recursive: true });
+    fs.mkdirSync(wsHashDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(wsHashDir, "workspace.json"),
+      JSON.stringify({ folder: "file:///Users/dev/projects/cursor-modern" })
+    );
+
+    const hdrArchivedId = "997d131e-a01e-4caf-a3fd-d70d3b4274cb";
+    const hdrActiveId = "e4df545b-a47a-4222-9439-930d9d9a147f";
+    const wsOnlyArchivedId = "77777777-aaaa-4bbb-8ccc-111111111111";
+    const archivedAtMs = 1795576748092;
+
+    // Workspace state.vscdb marks wsOnlyArchivedId as archived via allComposers
+    const wsDb = await openSqlite(path.join(wsHashDir, "state.vscdb"), {
+      readonly: false,
+      create: true,
+    });
+    try {
+      wsDb.exec(`CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);`);
+      wsDb.run(
+        `INSERT INTO ItemTable (key, value) VALUES (?, ?)`,
+        "composer.composerData",
+        JSON.stringify({
+          allComposers: [
+            { composerId: wsOnlyArchivedId, isArchived: true, archivedAt: 1795500000000 },
+          ],
+        })
+      );
+    } finally {
+      wsDb.close();
+    }
+
+    // Global state.vscdb has composerHeaders (modern Cursor) + cursorDiskKV (legacy)
+    const vscdbPath = path.join(globalDir, "state.vscdb");
+    const db = await openSqlite(vscdbPath, { readonly: false, create: true });
+    try {
+      db.exec(`
+        CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE composerHeaders (
+          composerId TEXT PRIMARY KEY,
+          workspaceId TEXT,
+          createdAt INTEGER,
+          lastUpdatedAt INTEGER,
+          isArchived INTEGER NOT NULL DEFAULT 0,
+          isSubagent INTEGER NOT NULL DEFAULT 0,
+          subagentTypeName TEXT,
+          value TEXT
+        );
+      `);
+      db.run(
+        `INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)`,
+        `composerData:${wsOnlyArchivedId}`,
+        JSON.stringify({
+          composerId: wsOnlyArchivedId,
+          name: "Workspace archived composer",
+          createdAt: 1795400000000,
+          lastUpdatedAt: 1795450000000,
+          fullConversationHeadersOnly: [],
+        })
+      );
+      db.run(
+        `INSERT INTO composerHeaders (composerId, workspaceId, createdAt, lastUpdatedAt, isArchived, isSubagent, subagentTypeName, value)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        hdrArchivedId,
+        "ws_hash_01",
+        1795576745411,
+        1795576745607,
+        1,
+        0,
+        null,
+        JSON.stringify({
+          composerId: hdrArchivedId,
+          name: "Archived composerHeaders chat",
+          unifiedMode: "agent",
+          isArchived: true,
+          archivedAt: archivedAtMs,
+        })
+      );
+      db.run(
+        `INSERT INTO composerHeaders (composerId, workspaceId, createdAt, lastUpdatedAt, isArchived, isSubagent, subagentTypeName, value)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        hdrActiveId,
+        "ws_hash_01",
+        1795580000000,
+        1795580100000,
+        0,
+        0,
+        null,
+        JSON.stringify({
+          composerId: hdrActiveId,
+          name: "Active composerHeaders chat",
+          unifiedMode: "agent",
+          isArchived: false,
+        })
+      );
+    } finally {
+      db.close();
+    }
+
+    // Companion JSONL transcript stored under ~/.grok/agent-host-daemon/projects/...
+    const grokTxDir = path.join(
+      dirs.grokDir,
+      "agent-host-daemon",
+      "projects",
+      "Users-dev-projects-cursor-modern",
+      "agent-transcripts",
+      hdrArchivedId
+    );
+    fs.mkdirSync(grokTxDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(grokTxDir, `${hdrArchivedId}.jsonl`),
+      [
+        JSON.stringify({
+          role: "user",
+          message: { content: [{ type: "text", text: "Check archived composerHeaders transcript" }] },
+        }),
+        JSON.stringify({
+          role: "assistant",
+          message: { content: [{ type: "text", text: "Transcript loaded cleanly from Grok companion." }] },
+        }),
+      ].join("\n") + "\n"
+    );
+
+    const scanned = await scanCursor(dirs);
+    expect(scanned.overview.vscdbSessionCount).toBe(3);
+    expect(scanned.overview.archivedCount).toBe(2);
+
+    const archHdr = scanned.sessions.find((s) => s.id === hdrArchivedId)!;
+    expect(archHdr.title).toBe("Archived composerHeaders chat");
+    expect(archHdr.timeArchived).toBe(archivedAtMs);
+    expect(archHdr.directory).toBe("/Users/dev/projects/cursor-modern");
+
+    const wsArch = scanned.sessions.find((s) => s.id === wsOnlyArchivedId)!;
+    expect(wsArch.timeArchived).toBe(1795500000000);
+
+    const activeHdr = scanned.sessions.find((s) => s.id === hdrActiveId)!;
+    expect(activeHdr.timeArchived).toBeNull();
+
+    // Peek composerHeaders-only session loads companion JSONL messages
+    const detail = await peekCursorSession(dirs, "cursor-vscdb", hdrArchivedId);
+    expect(detail).not.toBeNull();
+    expect(detail!.messages.length).toBe(2);
+    expect(detail!.messages[0].parts[0].text).toContain("Check archived composerHeaders");
+
+    // Delete composerHeaders-only session removes composerHeaders row + Grok companion transcript
+    const del = await deleteCursorSessions(
+      dirs,
+      { grokIds: [], vscdbIds: [hdrArchivedId], cliIds: [] },
+      { createBackup: true, forceWhileRunning: true }
+    );
+    expect(del.deletedBySource["cursor-vscdb"]).toBe(1);
+    expect(del.backupPath).not.toBeNull();
+    expect(fs.existsSync(grokTxDir)).toBe(false);
+
+    const after = await scanCursor(dirs);
+    expect(after.overview.vscdbSessionCount).toBe(2);
+    expect(after.overview.archivedCount).toBe(1);
+    expect(after.sessions.some((s) => s.id === hdrArchivedId)).toBe(false);
+  });
 });

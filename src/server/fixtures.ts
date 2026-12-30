@@ -2801,6 +2801,7 @@ export async function createAntigravityDemoFixture(
       CREATE VIRTUAL TABLE conversations_fts USING fts5(
         conversation_id UNINDEXED,
         chunk_index UNINDEXED,
+        archived UNINDEXED,
         title,
         workspace,
         user_body,
@@ -2844,7 +2845,7 @@ export async function createAntigravityDemoFixture(
     );
     sdb.run(`INSERT INTO conversation_parents VALUES (?, ?)`, subId, rootId);
     sdb.run(
-      `INSERT INTO conversations_fts (conversation_id, chunk_index, title, workspace, user_body, agent_body) VALUES (?, 0, ?, ?, ?, ?)`,
+      `INSERT INTO conversations_fts (conversation_id, chunk_index, archived, title, workspace, user_body, agent_body) VALUES (?, 0, 1, ?, ?, ?, ?)`,
       archivedId,
       "Evaluate distributed cache eviction latency",
       projMl,

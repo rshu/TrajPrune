@@ -101,8 +101,11 @@ import {
   getDirectoryBytes,
   getDirectoryBytesCached,
   getFileSizeSafe,
+  isOpenCodeDbFilename,
   listBackups,
+  resolveClaudeAppSupportBaseDir,
   resolveDbPath,
+  resolveOpenCodeDbPaths,
   vacuumDatabase,
 } from "./safety.js";
 import { getTableColumns, listTables, openSqlite } from "./sqlite-driver.js";
@@ -173,6 +176,7 @@ function emptyClaudeOverview(claudeDir?: string | null): ClaudeOverview {
     memoryBytes: 0,
     fileHistoryBytes: 0,
     sessionCount: 0,
+    archivedCount: 0,
     subagentFileCount: 0,
     toolResultFileCount: 0,
     orphanedSessionEnv: { count: 0, bytes: 0 },
@@ -231,33 +235,63 @@ export async function scanWorkspace(
   extra?: ExtraWorkspaceDirs
 ): Promise<ScanResponse> {
   const resolvedDir = path.resolve(dataDir);
-  const dbPath = resolveDbPath(resolvedDir);
+  const candidateDbPaths = resolveOpenCodeDbPaths(resolvedDir);
+  const existingDbPaths = candidateDbPaths.filter((p) => fs.existsSync(p));
   const jsonStoragePath = path.join(resolvedDir, "storage");
 
   const jsonResult = scanJsonV1(resolvedDir);
-  let v1Result: { available: boolean; sessions: SessionSummary[] } = {
-    available: false,
-    sessions: [],
-  };
-  let v2Result: { available: boolean; sessions: SessionSummary[] } = {
-    available: false,
-    sessions: [],
-  };
-  let orphanedEvents = { count: 0, bytes: 0, aggregateCount: 0 };
-  let tablesPresent: string[] = [];
+  const v1SessionsByKey = new Map<string, SessionSummary>();
+  const v2SessionsByKey = new Map<string, SessionSummary>();
+  let v1Available = false;
+  let v2Available = false;
+  const orphanedEvents = { count: 0, bytes: 0, aggregateCount: 0 };
+  const tablesPresentSet = new Set<string>();
+  let totalDbFileBytes = 0;
+  let totalDbWalBytes = 0;
+  let totalDbFreelistBytes = 0;
 
-  if (fs.existsSync(dbPath)) {
-    const db = await openSqlite(dbPath, { readonly: true });
+  for (const curDbPath of existingDbPaths) {
+    const stats = await getDbFileStats(curDbPath);
+    totalDbFileBytes += stats.fileBytes;
+    totalDbWalBytes += stats.walBytes;
+    totalDbFreelistBytes += stats.freelistBytes;
+
     try {
-      const tables = listTables(db);
-      tablesPresent = Array.from(tables).sort();
-      v1Result = scanSqliteV1(db, tables);
-      v2Result = scanSqliteV2(db, tables);
-      orphanedEvents = getOrphanedEventStats(db, tables);
-    } finally {
-      db.close();
+      const db = await openSqlite(curDbPath, { readonly: true });
+      try {
+        const tables = listTables(db);
+        for (const t of tables) tablesPresentSet.add(t);
+        const curV1 = scanSqliteV1(db, tables);
+        if (curV1.available) v1Available = true;
+        for (const s of curV1.sessions) {
+          if (!v1SessionsByKey.has(s.key)) v1SessionsByKey.set(s.key, s);
+        }
+        const curV2 = scanSqliteV2(db, tables);
+        if (curV2.available) v2Available = true;
+        for (const s of curV2.sessions) {
+          if (!v2SessionsByKey.has(s.key)) v2SessionsByKey.set(s.key, s);
+        }
+        const curOrphans = getOrphanedEventStats(db, tables);
+        orphanedEvents.count += curOrphans.count;
+        orphanedEvents.bytes += curOrphans.bytes;
+        orphanedEvents.aggregateCount += curOrphans.aggregateCount;
+      } finally {
+        db.close();
+      }
+    } catch {
+      // ignore corrupted/unreadable channel DB
     }
   }
+
+  const v1Result = {
+    available: v1Available,
+    sessions: Array.from(v1SessionsByKey.values()),
+  };
+  const v2Result = {
+    available: v2Available,
+    sessions: Array.from(v2SessionsByKey.values()),
+  };
+  const tablesPresent = Array.from(tablesPresentSet).sort();
 
   const claudeResult =
     claudeDir && claudeDir.trim().length > 0
@@ -333,7 +367,13 @@ export async function scanWorkspace(
   // Default order: newest updated first
   sessions.sort((a, b) => b.timeUpdated - a.timeUpdated);
 
-  const dbStats = await getDbFileStats(dbPath);
+  const dbStats = {
+    exists: existingDbPaths.length > 0,
+    fileBytes: totalDbFileBytes,
+    walBytes: totalDbWalBytes,
+    freelistBytes: totalDbFreelistBytes,
+  };
+  const primaryDbPath = existingDbPaths[0] ?? null;
   const jsonStorageExists = fs.existsSync(jsonStoragePath);
   const jsonStorageBytes = jsonStorageExists
     ? getDirectoryBytes(jsonStoragePath)
@@ -514,7 +554,7 @@ export async function scanWorkspace(
   return {
     overview: {
       dataDir: resolvedDir,
-      dbPath: dbStats.exists ? dbPath : null,
+      dbPath: primaryDbPath,
       dbExists: dbStats.exists,
       dbFileBytes: dbStats.fileBytes,
       dbWalBytes: dbStats.walBytes,
@@ -615,85 +655,100 @@ export async function peekSession(
   }
 
   const resolvedDir = path.resolve(dataDir);
-  const dbPath = resolveDbPath(resolvedDir);
-  const dbExists = fs.existsSync(dbPath);
+  const existingDbPaths = resolveOpenCodeDbPaths(resolvedDir).filter((p) =>
+    fs.existsSync(p)
+  );
+  const dbExists = existingDbPaths.length > 0;
 
   if (parsed.source === "json-v1") {
     const summary = getJsonV1Summary(resolvedDir, parsed.id);
     if (!summary) return null;
 
-    if (dbExists) {
-      const db = await openSqlite(dbPath, { readonly: true });
+    const dupeSet = new Set<StorageSource>();
+    for (const curDbPath of existingDbPaths) {
       try {
-        const tables = listTables(db);
-        const dupes: StorageSource[] = [];
-        if (
-          tables.has("session") &&
-          db.get(`SELECT 1 FROM session WHERE id = ?`, parsed.id)
-        ) {
-          dupes.push("sqlite-v1");
+        const db = await openSqlite(curDbPath, { readonly: true });
+        try {
+          const tables = listTables(db);
+          if (
+            tables.has("session") &&
+            db.get(`SELECT 1 FROM session WHERE id = ?`, parsed.id)
+          ) {
+            dupeSet.add("sqlite-v1");
+          }
+          if (
+            tables.has("session_v2") &&
+            db.get(`SELECT 1 FROM session_v2 WHERE id = ?`, parsed.id)
+          ) {
+            dupeSet.add("sqlite-v2");
+          }
+        } finally {
+          db.close();
         }
-        if (
-          tables.has("session_v2") &&
-          db.get(`SELECT 1 FROM session_v2 WHERE id = ?`, parsed.id)
-        ) {
-          dupes.push("sqlite-v2");
-        }
-        summary.duplicateInSources = dupes;
-        summary.isMigratedLegacy = dupes.includes("sqlite-v2");
-      } finally {
-        db.close();
+      } catch {
+        // ignore unreadable DB
       }
     }
+    const dupes = Array.from(dupeSet);
+    summary.duplicateInSources = dupes;
+    summary.isMigratedLegacy = dupes.includes("sqlite-v2");
 
     return peekJsonV1Session(resolvedDir, summary);
   }
 
   if (!dbExists) return null;
 
-  const db = await openSqlite(dbPath, { readonly: true });
-  try {
-    const tables = listTables(db);
-    const summary =
-      parsed.source === "sqlite-v1"
-        ? getSqliteV1Summary(db, tables, parsed.id)
-        : getSqliteV2Summary(db, tables, parsed.id);
-    if (!summary) return null;
+  for (const curDbPath of existingDbPaths) {
+    try {
+      const db = await openSqlite(curDbPath, { readonly: true });
+      try {
+        const tables = listTables(db);
+        const summary =
+          parsed.source === "sqlite-v1"
+            ? getSqliteV1Summary(db, tables, parsed.id)
+            : getSqliteV2Summary(db, tables, parsed.id);
+        if (!summary) continue;
 
-    const dupes: StorageSource[] = [];
-    if (hasJsonV1Session(resolvedDir, parsed.id)) {
-      dupes.push("json-v1");
-    }
-    if (
-      parsed.source !== "sqlite-v1" &&
-      tables.has("session") &&
-      db.get(`SELECT 1 FROM session WHERE id = ?`, parsed.id)
-    ) {
-      dupes.push("sqlite-v1");
-    }
-    if (
-      parsed.source !== "sqlite-v2" &&
-      tables.has("session_v2") &&
-      db.get(`SELECT 1 FROM session_v2 WHERE id = ?`, parsed.id)
-    ) {
-      dupes.push("sqlite-v2");
-    }
-    summary.duplicateInSources = dupes;
-    summary.isMigratedLegacy =
-      summary.source !== "sqlite-v2" && dupes.includes("sqlite-v2");
+        const dupeSet = new Set<StorageSource>();
+        if (hasJsonV1Session(resolvedDir, parsed.id)) {
+          dupeSet.add("json-v1");
+        }
+        if (
+          parsed.source !== "sqlite-v1" &&
+          tables.has("session") &&
+          db.get(`SELECT 1 FROM session WHERE id = ?`, parsed.id)
+        ) {
+          dupeSet.add("sqlite-v1");
+        }
+        if (
+          parsed.source !== "sqlite-v2" &&
+          tables.has("session_v2") &&
+          db.get(`SELECT 1 FROM session_v2 WHERE id = ?`, parsed.id)
+        ) {
+          dupeSet.add("sqlite-v2");
+        }
+        const dupes = Array.from(dupeSet);
+        summary.duplicateInSources = dupes;
+        summary.isMigratedLegacy =
+          summary.source !== "sqlite-v2" && dupes.includes("sqlite-v2");
 
-    if (parsed.source === "sqlite-v1") {
-      return peekSqliteV1Session(db, dbPath, tables, summary);
+        if (parsed.source === "sqlite-v1") {
+          return peekSqliteV1Session(db, curDbPath, tables, summary);
+        }
+        return peekSqliteV2Session(db, curDbPath, tables, summary);
+      } finally {
+        db.close();
+      }
+    } catch {
+      continue;
     }
-    return peekSqliteV2Session(db, dbPath, tables, summary);
-  } finally {
-    db.close();
   }
+  return null;
 }
 
 async function expandWithDescendantsFast(
   resolvedDir: string,
-  dbPath: string,
+  dbPaths: string[],
   initialKeys: string[]
 ): Promise<string[]> {
   const result = new Set<string>(initialKeys);
@@ -704,44 +759,48 @@ async function expandWithDescendantsFast(
     if (parsed) bySource[parsed.source].push(parsed.id);
   }
 
-  // Expand SQLite descendants via indexed parent_id queries (no full table scan)
-  if (
-    (bySource["sqlite-v1"].length > 0 || bySource["sqlite-v2"].length > 0) &&
-    fs.existsSync(dbPath)
-  ) {
-    const db = await openSqlite(dbPath, { readonly: true });
-    try {
-      const tables = listTables(db);
-      const expandTable = (
-        source: "sqlite-v1" | "sqlite-v2",
-        table: "session" | "session_v2",
-        seedIds: string[]
-      ) => {
-        if (seedIds.length === 0 || !tables.has(table)) return;
-        const cols = getTableColumns(db, table);
-        if (!cols.has("parent_id")) return;
-        const visited = new Set<string>(seedIds);
-        const queue = [...seedIds];
-        while (queue.length > 0) {
-          const batch = queue.splice(0, 400);
-          const ph = batch.map(() => "?").join(", ");
-          const children = db.all<{ id: string }>(
-            `SELECT id FROM ${table} WHERE parent_id IN (${ph})`,
-            ...batch
-          );
-          for (const c of children) {
-            if (!visited.has(c.id)) {
-              visited.add(c.id);
-              result.add(`${source}:${c.id}`);
-              queue.push(c.id);
+  // Expand SQLite descendants via indexed parent_id queries across all OpenCode DBs
+  if (bySource["sqlite-v1"].length > 0 || bySource["sqlite-v2"].length > 0) {
+    for (const curDbPath of dbPaths) {
+      if (!fs.existsSync(curDbPath)) continue;
+      try {
+        const db = await openSqlite(curDbPath, { readonly: true });
+        try {
+          const tables = listTables(db);
+          const expandTable = (
+            source: "sqlite-v1" | "sqlite-v2",
+            table: "session" | "session_v2",
+            seedIds: string[]
+          ) => {
+            if (seedIds.length === 0 || !tables.has(table)) return;
+            const cols = getTableColumns(db, table);
+            if (!cols.has("parent_id")) return;
+            const visited = new Set<string>(seedIds);
+            const queue = [...seedIds];
+            while (queue.length > 0) {
+              const batch = queue.splice(0, 400);
+              const ph = batch.map(() => "?").join(", ");
+              const children = db.all<{ id: string }>(
+                `SELECT id FROM ${table} WHERE parent_id IN (${ph})`,
+                ...batch
+              );
+              for (const c of children) {
+                if (!visited.has(c.id)) {
+                  visited.add(c.id);
+                  result.add(`${source}:${c.id}`);
+                  queue.push(c.id);
+                }
+              }
             }
-          }
+          };
+          expandTable("sqlite-v1", "session", bySource["sqlite-v1"]);
+          expandTable("sqlite-v2", "session_v2", bySource["sqlite-v2"]);
+        } finally {
+          db.close();
         }
-      };
-      expandTable("sqlite-v1", "session", bySource["sqlite-v1"]);
-      expandTable("sqlite-v2", "session_v2", bySource["sqlite-v2"]);
-    } finally {
-      db.close();
+      } catch {
+        // ignore unreadable DB
+      }
     }
   }
 
@@ -779,13 +838,24 @@ export async function deleteSessions(
   extra?: ExtraWorkspaceDirs
 ): Promise<DeleteResult> {
   const resolvedDir = path.resolve(dataDir);
-  const dbPath = resolveDbPath(resolvedDir);
+  const existingDbPaths = resolveOpenCodeDbPaths(resolvedDir).filter((p) =>
+    fs.existsSync(p)
+  );
+  const totalOpenCodeDbBytes = () =>
+    existingDbPaths.reduce(
+      (sum, p) =>
+        sum +
+        getFileSizeSafe(p) +
+        getFileSizeSafe(`${p}-wal`) +
+        getFileSizeSafe(`${p}-shm`),
+      0
+    );
   const mode: DeleteMode = req.mode ?? "delete";
   const warnings: string[] = [];
 
   const keysToDelete =
     req.includeChildren && mode === "delete"
-      ? await expandWithDescendantsFast(resolvedDir, dbPath, req.keys)
+      ? await expandWithDescendantsFast(resolvedDir, existingDbPaths, req.keys)
       : Array.from(new Set(req.keys));
 
   const bySource = emptySourceRecord();
@@ -882,8 +952,8 @@ export async function deleteSessions(
       cursorBackupPath: null,
       antigravityBackupPath: null,
       piBackupPath: null,
-      dbBytesBefore: getFileSizeSafe(dbPath),
-      dbBytesAfter: getFileSizeSafe(dbPath),
+      dbBytesBefore: totalOpenCodeDbBytes(),
+      dbBytesAfter: totalOpenCodeDbBytes(),
       jsonBytesFreed: 0,
       claudeBytesFreed: 0,
       codexBytesFreed: 0,
@@ -896,16 +966,45 @@ export async function deleteSessions(
     };
   }
 
-  const dbBytesBefore =
-    getFileSizeSafe(dbPath) +
-    getFileSizeSafe(`${dbPath}-wal`) +
-    getFileSizeSafe(`${dbPath}-shm`);
+  const dbBytesBefore = totalOpenCodeDbBytes();
+
+  // Determine which OpenCode SQLite DBs actually hold targeted sessions before backing up
+  const dbTargets: Array<{ dbPath: string; v1Ids: string[]; v2Ids: string[] }> = [];
+  if (hasSqliteWork && existingDbPaths.length > 0) {
+    for (const curDbPath of existingDbPaths) {
+      const db = await openSqlite(curDbPath, { readonly: true });
+      try {
+        const tables = listTables(db);
+        const matchIds = (table: "session" | "session_v2", ids: string[]) => {
+          if (ids.length === 0 || !tables.has(table)) return [];
+          const found: string[] = [];
+          for (let i = 0; i < ids.length; i += 400) {
+            const batch = ids.slice(i, i + 400);
+            const ph = batch.map(() => "?").join(", ");
+            const rows = db.all<{ id: string }>(
+              `SELECT id FROM ${table} WHERE id IN (${ph})`,
+              ...batch
+            );
+            for (const r of rows) found.push(r.id);
+          }
+          return found;
+        };
+        const v1Ids = matchIds("session", bySource["sqlite-v1"]);
+        const v2Ids = matchIds("session_v2", bySource["sqlite-v2"]);
+        if (v1Ids.length > 0 || v2Ids.length > 0) {
+          dbTargets.push({ dbPath: curDbPath, v1Ids, v2Ids });
+        }
+      } finally {
+        db.close();
+      }
+    }
+  }
 
   let backupPath: string | null = null;
-  if ((hasSqliteWork || hasJsonWork) && req.createBackup !== false) {
+  if ((dbTargets.length > 0 || hasJsonWork) && req.createBackup !== false) {
     backupPath = createBackupDir(resolvedDir, "delete");
-    if (hasSqliteWork && fs.existsSync(dbPath)) {
-      await backupSqliteDb(dbPath, backupPath);
+    for (const target of dbTargets) {
+      await backupSqliteDb(target.dbPath, backupPath);
     }
   }
 
@@ -941,26 +1040,38 @@ export async function deleteSessions(
     for (const id of res.deletedIds) deletedKeys.push(`json-v1:${id}`);
   }
 
-  if (hasSqliteWork && fs.existsSync(dbPath)) {
-    const db = await openSqlite(dbPath, { readonly: false });
+  const deletedV1Set = new Set<string>();
+  const deletedV2Set = new Set<string>();
+  for (const target of dbTargets) {
+    const db = await openSqlite(target.dbPath, { readonly: false });
     try {
-      if (bySource["sqlite-v1"].length > 0) {
-        const res = deleteSqliteV1Sessions(db, bySource["sqlite-v1"]);
+      if (target.v1Ids.length > 0) {
+        const res = deleteSqliteV1Sessions(db, target.v1Ids);
         rowsRemoved += res.rowsRemoved;
-        deletedBySource["sqlite-v1"] = res.deletedIds.length;
-        for (const id of res.deletedIds) deletedKeys.push(`sqlite-v1:${id}`);
+        for (const id of res.deletedIds) {
+          if (!deletedV1Set.has(id)) {
+            deletedV1Set.add(id);
+            deletedKeys.push(`sqlite-v1:${id}`);
+          }
+        }
       }
-      if (bySource["sqlite-v2"].length > 0) {
-        const res = deleteSqliteV2Sessions(db, bySource["sqlite-v2"]);
+      if (target.v2Ids.length > 0) {
+        const res = deleteSqliteV2Sessions(db, target.v2Ids);
         rowsRemoved += res.rowsRemoved;
         eventsRemoved += res.eventsRemoved;
-        deletedBySource["sqlite-v2"] = res.deletedIds.length;
-        for (const id of res.deletedIds) deletedKeys.push(`sqlite-v2:${id}`);
+        for (const id of res.deletedIds) {
+          if (!deletedV2Set.has(id)) {
+            deletedV2Set.add(id);
+            deletedKeys.push(`sqlite-v2:${id}`);
+          }
+        }
       }
     } finally {
       db.close();
     }
   }
+  deletedBySource["sqlite-v1"] = deletedV1Set.size;
+  deletedBySource["sqlite-v2"] = deletedV2Set.size;
 
   if (hasClaudeWork) {
     if (!claudeDir || claudeDir.trim().length === 0) {
@@ -1102,16 +1213,13 @@ export async function deleteSessions(
     warnings.push(...res.warnings);
   }
 
-  let dbBytesAfter =
-    getFileSizeSafe(dbPath) +
-    getFileSizeSafe(`${dbPath}-wal`) +
-    getFileSizeSafe(`${dbPath}-shm`);
-
-  if (req.vacuumAfter && hasSqliteWork && fs.existsSync(dbPath)) {
-    const vac = await vacuumDatabase(dbPath);
-    dbBytesAfter = vac.bytesAfter;
+  if (req.vacuumAfter && dbTargets.length > 0) {
+    for (const target of dbTargets) {
+      await vacuumDatabase(target.dbPath);
+    }
     vacuumRan = true;
   }
+  const dbBytesAfter = totalOpenCodeDbBytes();
 
   // Clean up empty OpenCode backup dir if no OpenCode sessions were actually deleted
   const opencodeDeletedCount =
@@ -1218,6 +1326,9 @@ export async function runMaintenance(
 
   const resolvedDir = path.resolve(dataDir);
   const dbPath = resolveDbPath(resolvedDir);
+  const existingDbPaths = resolveOpenCodeDbPaths(resolvedDir).filter((p) =>
+    fs.existsSync(p)
+  );
   const running = detectRunningOpencode();
 
   if (
@@ -1233,58 +1344,76 @@ export async function runMaintenance(
   }
 
   if (req.action === "vacuum") {
-    if (!fs.existsSync(dbPath)) {
+    if (existingDbPaths.length === 0) {
       throw new Error(`No opencode.db found at ${dbPath}`);
     }
     const backupPath =
       req.createBackup === true
         ? createBackupDir(resolvedDir, "vacuum")
         : null;
-    if (backupPath) {
-      await backupSqliteDb(dbPath, backupPath);
+    let bytesBefore = 0;
+    let bytesAfter = 0;
+    for (const curDbPath of existingDbPaths) {
+      if (backupPath) {
+        await backupSqliteDb(curDbPath, backupPath);
+      }
+      const vac = await vacuumDatabase(curDbPath);
+      bytesBefore += vac.bytesBefore;
+      bytesAfter += vac.bytesAfter;
     }
-    const vac = await vacuumDatabase(dbPath);
     return {
       action: "vacuum",
-      message: "Completed WAL checkpoint and SQLite VACUUM.",
-      bytesBefore: vac.bytesBefore,
-      bytesAfter: vac.bytesAfter,
-      bytesFreed: Math.max(0, vac.bytesBefore - vac.bytesAfter),
+      message:
+        existingDbPaths.length === 1
+          ? "Completed WAL checkpoint and SQLite VACUUM."
+          : `Completed WAL checkpoint and SQLite VACUUM across ${existingDbPaths.length} OpenCode databases.`,
+      bytesBefore,
+      bytesAfter,
+      bytesFreed: Math.max(0, bytesBefore - bytesAfter),
       itemsRemoved: 0,
       backupPath,
     };
   }
 
   if (req.action === "purge_orphaned_events") {
-    if (!fs.existsSync(dbPath)) {
+    if (existingDbPaths.length === 0) {
       throw new Error(`No opencode.db found at ${dbPath}`);
     }
     let backupPath: string | null = null;
     if (req.createBackup !== false) {
       backupPath = createBackupDir(resolvedDir, "orphan-events");
-      await backupSqliteDb(dbPath, backupPath);
+      for (const curDbPath of existingDbPaths) {
+        await backupSqliteDb(curDbPath, backupPath);
+      }
     }
-    const before =
-      getFileSizeSafe(dbPath) +
-      getFileSizeSafe(`${dbPath}-wal`) +
-      getFileSizeSafe(`${dbPath}-shm`);
-
+    let before = 0;
+    let after = 0;
     let removed = 0;
-    const db = await openSqlite(dbPath, { readonly: false });
-    try {
-      const res = purgeOrphanedEvents(db);
-      removed = res.eventsRemoved;
-    } finally {
-      db.close();
+
+    for (const curDbPath of existingDbPaths) {
+      before +=
+        getFileSizeSafe(curDbPath) +
+        getFileSizeSafe(`${curDbPath}-wal`) +
+        getFileSizeSafe(`${curDbPath}-shm`);
+      const db = await openSqlite(curDbPath, { readonly: false });
+      try {
+        const res = purgeOrphanedEvents(db);
+        removed += res.eventsRemoved;
+      } finally {
+        db.close();
+      }
+      const vac = await vacuumDatabase(curDbPath);
+      after += vac.bytesAfter;
     }
 
-    const vac = await vacuumDatabase(dbPath);
     return {
       action: "purge_orphaned_events",
-      message: `Purged ${removed} orphaned event rows and compacted opencode.db.`,
+      message: `Purged ${removed} orphaned event rows and compacted OpenCode SQLite database${
+        existingDbPaths.length === 1 ? "" : "s"
+      }.`,
       bytesBefore: before,
-      bytesAfter: vac.bytesAfter,
-      bytesFreed: Math.max(0, before - vac.bytesAfter),
+      bytesAfter: after,
+      bytesFreed: Math.max(0, before - after),
       itemsRemoved: removed,
       backupPath,
     };
@@ -1535,13 +1664,22 @@ export async function restoreAgentBackup(
     const backupDir = findBackupPathInRoot(root, name);
     if (!backupDir) throw new Error(`OpenCode backup not found: ${name}`);
 
-    const dbDest = resolveDbPath(root);
-    const dbBase = path.basename(dbDest);
-    const dbSrc = path.join(backupDir, dbBase);
-    if (fs.existsSync(dbSrc)) {
-      const r = restoreSqliteFile(dbSrc, dbDest);
-      filesRestored += r.files;
-      bytesRestored += r.bytes;
+    const primaryDest = resolveDbPath(root);
+    const primaryBase = path.basename(primaryDest);
+    for (const entry of fs.readdirSync(backupDir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      if (entry.name === primaryBase) {
+        const r = restoreSqliteFile(path.join(backupDir, entry.name), primaryDest);
+        filesRestored += r.files;
+        bytesRestored += r.bytes;
+      } else if (isOpenCodeDbFilename(entry.name)) {
+        const r = restoreSqliteFile(
+          path.join(backupDir, entry.name),
+          path.join(root, entry.name)
+        );
+        filesRestored += r.files;
+        bytesRestored += r.bytes;
+      }
     }
     for (const sub of ["json-v1-storage", "storage"]) {
       const subDir = path.join(backupDir, sub);
@@ -1559,9 +1697,32 @@ export async function restoreAgentBackup(
     const backupDir = findBackupPathInRoot(root, name);
     if (!backupDir) throw new Error(`Claude Code backup not found: ${name}`);
     const payload = path.join(backupDir, "claude-code");
-    const r = copyTreeMerge(fs.existsSync(payload) ? payload : backupDir, root);
-    filesRestored += r.files;
-    bytesRestored += r.bytes;
+    const desktopPayload = path.join(backupDir, "claude-desktop");
+    if (fs.existsSync(payload) || fs.existsSync(desktopPayload)) {
+      if (fs.existsSync(payload)) {
+        const r = copyTreeMerge(payload, root);
+        filesRestored += r.files;
+        bytesRestored += r.bytes;
+      }
+      if (fs.existsSync(desktopPayload)) {
+        const appBase = resolveClaudeAppSupportBaseDir();
+        for (const entry of fs.readdirSync(desktopPayload, {
+          withFileTypes: true,
+        })) {
+          if (!entry.isDirectory() || !isSafeBackupName(entry.name)) continue;
+          const r = copyTreeMerge(
+            path.join(desktopPayload, entry.name),
+            path.join(appBase, entry.name)
+          );
+          filesRestored += r.files;
+          bytesRestored += r.bytes;
+        }
+      }
+    } else {
+      const r = copyTreeMerge(backupDir, root);
+      filesRestored += r.files;
+      bytesRestored += r.bytes;
+    }
   } else if (agent === "codex") {
     if (!codexDir || !codexDir.trim()) {
       throw new Error("Codex directory is not configured.");
@@ -1663,9 +1824,13 @@ export async function restoreAgentBackup(
       }
     };
     restoreSub("grok", grokDir);
+    restoreSub("grok-transcripts", grokDir);
+    restoreSub("grok-stores", grokDir);
+    restoreSub("grok-orphans", grokDir);
     restoreSub("cursor-cli", cursorDir);
     restoreSub("cursor-transcripts", cursorDir);
     restoreSub("cursor-stores", cursorAppDir || cursorDir);
+    restoreSub("cursor-app-orphans", cursorAppDir);
     restoreSub("cursor-orphans", cursorDir || cursorAppDir);
 
     const dataDb = path.join(backupDir, "data.sqlite");

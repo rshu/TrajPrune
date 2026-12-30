@@ -37,8 +37,9 @@ export function scanSqliteV1(
     return { available: false, sessions: [] };
   }
 
-  // Optional project table for fallback working directory
+  // Optional project table for fallback working directory & archived project inheritance
   const projectMap = new Map<string, string>();
+  const projectArchivedMap = new Map<string, number>();
   if (tables.has("project")) {
     const pCols = getTableColumns(db, "project");
     const dirCol = pCols.has("worktree")
@@ -46,12 +47,23 @@ export function scanSqliteV1(
       : pCols.has("directory")
       ? "directory"
       : null;
-    if (pCols.has("id") && dirCol) {
-      const pRows = db.all<{ id: string; dir: string | null }>(
-        `SELECT id, "${dirCol}" AS dir FROM project`
-      );
+    const hasProjArchived = pCols.has("time_archived");
+    if (pCols.has("id") && (dirCol || hasProjArchived)) {
+      const dirExpr = dirCol ? `"${dirCol}" AS dir` : `NULL AS dir`;
+      const archExpr = hasProjArchived
+        ? `"time_archived" AS time_archived`
+        : `NULL AS time_archived`;
+      const pRows = db.all<{
+        id: string;
+        dir: string | null;
+        time_archived: unknown;
+      }>(`SELECT id, ${dirExpr}, ${archExpr} FROM project`);
       for (const r of pRows) {
         if (r.dir) projectMap.set(r.id, r.dir);
+        if (r.time_archived !== null && r.time_archived !== undefined) {
+          const archMs = normalizeEpochMs(r.time_archived, 0);
+          if (archMs > 0) projectArchivedMap.set(r.id, archMs);
+        }
       }
     }
   }
@@ -139,10 +151,12 @@ export function scanSqliteV1(
 
     const timeCreated = normalizeEpochMs(row.time_created, 0);
     const timeUpdated = normalizeEpochMs(row.time_updated, timeCreated);
-    const timeArchived =
+    const ownArchived =
       row.time_archived !== null && row.time_archived !== undefined
         ? normalizeEpochMs(row.time_archived, 0) || null
         : null;
+    const timeArchived =
+      ownArchived ?? (projectId ? projectArchivedMap.get(projectId) ?? null : null);
 
     const ms = msgStats.get(id) ?? { count: 0, bytes: 0 };
     const ps = partStats.get(id) ?? { count: 0, bytes: 0 };
@@ -237,6 +251,7 @@ export function getSqliteV1Summary(
   const parentId = typeof row.parent_id === "string" ? row.parent_id : null;
 
   let projectDir: string | null = null;
+  let projectArchived: number | null = null;
   if (projectId && tables.has("project")) {
     const pCols = getTableColumns(db, "project");
     const dirCol = pCols.has("worktree")
@@ -244,12 +259,24 @@ export function getSqliteV1Summary(
       : pCols.has("directory")
       ? "directory"
       : null;
-    if (pCols.has("id") && dirCol) {
-      const pRow = db.get<{ dir: string | null }>(
-        `SELECT "${dirCol}" AS dir FROM project WHERE id = ?`,
+    const hasProjArchived = pCols.has("time_archived");
+    if (pCols.has("id") && (dirCol || hasProjArchived)) {
+      const dirExpr = dirCol ? `"${dirCol}" AS dir` : `NULL AS dir`;
+      const archExpr = hasProjArchived
+        ? `"time_archived" AS time_archived`
+        : `NULL AS time_archived`;
+      const pRow = db.get<{ dir: string | null; time_archived: unknown }>(
+        `SELECT ${dirExpr}, ${archExpr} FROM project WHERE id = ?`,
         projectId
       );
       projectDir = pRow?.dir ?? null;
+      if (
+        pRow &&
+        pRow.time_archived !== null &&
+        pRow.time_archived !== undefined
+      ) {
+        projectArchived = normalizeEpochMs(pRow.time_archived, 0) || null;
+      }
     }
   }
 
@@ -305,10 +332,11 @@ export function getSqliteV1Summary(
     (typeof row.title === "string" && row.title.trim()) || slug || id;
   const timeCreated = normalizeEpochMs(row.time_created, 0);
   const timeUpdated = normalizeEpochMs(row.time_updated, timeCreated);
-  const timeArchived =
+  const ownArchived =
     row.time_archived !== null && row.time_archived !== undefined
       ? normalizeEpochMs(row.time_archived, 0) || null
       : null;
+  const timeArchived = ownArchived ?? projectArchived;
   const diffBytes = Number(row.diff_bytes ?? 0);
   const sessionOverhead = 512 + title.length * 2;
 
